@@ -1,0 +1,16 @@
+{
+  // Fleet Garden spend publisher. Runs in Stan's own Cloudflare account, holds the Revolut
+  // and OpenRouter keys, and writes only the AI-vendor summary to the private R2 bucket.
+  "name": "fleet-garden-spend",
+  "main": "src/index.mjs",
+  "compatibility_date": "2026-11-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  "triggers": { "crons": ["*/10 * * * *"] },
+  "vars": { "HISTORY_FROM": "2026-09-01" },
+  // Private bucket; Fleet Garden reads it with a read-only token scoped to this bucket.
+  "r2_buckets": [{ "binding": "SPEND_BUCKET", "bucket_name": "fleet-garden-spend" }],
+  "observability": { "enabled": true }
+  // Secrets: REVOLUT_EXPENSES_KEY, OPENROUTER_MANAGEMENT_KEY (read-only), optionally
+  // SPEND_BUDGETS (JSON of monthly USD budgets by category id).
+}
