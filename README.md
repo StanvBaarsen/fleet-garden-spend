@@ -25,7 +25,7 @@ Fleet Garden reads that bucket with a read-only token scoped to it.
 
 ## Deploying
 
-Pushes to `main` deploy through Cloudflare Workers Builds. By hand:
+Pushes to `main` run the tests and deploy with GitHub Actions (`.github/workflows/deploy.yml`), using a Cloudflare token that can deploy only this Worker (`CLOUDFLARE_API_TOKEN`). By hand:
 `npm run deploy` with a wrangler login for the account that owns the Worker.
 
 ## Keep in step with Fleet Garden
