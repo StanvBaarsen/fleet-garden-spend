@@ -27,7 +27,7 @@ Fleet Garden reads that bucket with a read-only token scoped to it.
 
 ## Slack alerts
 
-`src/alerts.mjs` posts to #ai-spend after each run: a daily summary (first run after 08:00 UTC), any new AI card charge of $2,000 or more, an OpenRouter spend spike, low OpenRouter credit, and, every 10 minutes while it lasts, a low balance on the Revolut account named in `BALANCE_ACCOUNT` (threshold `LOW_BALANCE`, in that account's currency). Thresholds are Worker variables; the defaults are in the file.
+`src/alerts.mjs` posts to #ai-spend after each run: a daily summary (first run after 08:00 UTC), any new AI card charge of $10,000 or more, an OpenRouter spend spike, low OpenRouter credit, and, every 10 minutes while it lasts, a low balance on the Revolut account named in `BALANCE_ACCOUNT` (threshold `LOW_BALANCE`, in that account's currency). Thresholds are Worker variables; the defaults are in the file.
 
 ## Deploying
 

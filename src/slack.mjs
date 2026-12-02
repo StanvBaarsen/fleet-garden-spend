@@ -2,9 +2,8 @@
 // Slack sends events to POST /slack/events; every request must carry a valid Slack signature
 // (SLACK_SIGNING_SECRET), anything else gets a 401. Only members of the #ai-spend channel
 // (SLACK_CHANNEL_ID) get answers, and only in that channel or in a DM, because the answers
-// carry the company's AI spend. Claude answers from the latest summary in R2.
-import Anthropic from '@anthropic-ai/sdk';
-
+// carry the company's AI spend. Claude Sonnet, called through OpenRouter (OPENROUTER_CHAT_KEY, an inference key), answers
+// from the latest summary in R2.
 const SLACK = 'https://slack.com/api';
 const enc = new TextEncoder();
 
@@ -66,21 +65,28 @@ Compute (GPUs) is bought on contracts, not cards, so it is not here; say so if a
 
 Answer in Slack mrkdwn (*bold*, bullet lists with •), briefly: lead with the number, then a line or two of explanation. Use dollar amounts rounded to whole dollars. Never invent figures: if the data cannot answer the question, say what is missing. If revolutStatus or openrouterStatus is not "ok", mention that those figures may be stale. Do not use em dashes.`;
 
-export async function answer(env, question, history, latest) {
-  const client = new Anthropic({ apiKey: env.ANTHROPIC_API_KEY });
-  const response = await client.beta.messages.create({
-    model: 'claude-opus-5-5',
-    max_tokens: 4000,
-    output_config: { effort: 'low' },
-    betas: ['server-side-fallback-2026-07-01'],
-    fallbacks: 'default',
-    cache_control: { type: 'ephemeral' },
-    system: [{ type: 'text', text: SYSTEM }, { type: 'text', text: `<data>\n${context(latest)}\n</data>` }],
-    messages: [...history, { role: 'user', content: question }],
+export const MODEL = 'anthropic/claude-sonnet-5.5';
+
+export async function answer(env, question, history, latest, fetchImpl = fetch) {
+  const response = await fetchImpl('https://openrouter.ai/api/v1/chat/completions', {
+    method: 'POST',
+    headers: { authorization: `Bearer ${env.OPENROUTER_CHAT_KEY}`, 'content-type': 'application/json' },
+    body: JSON.stringify({
+      model: MODEL,
+      max_tokens: 4000,
+      messages: [
+        // The data block is the same for 10 minutes, so it is marked for prompt caching.
+        { role: 'system', content: [{ type: 'text', text: SYSTEM }, { type: 'text', text: `<data>\n${context(latest)}\n</data>`, cache_control: { type: 'ephemeral' } }] },
+        ...history, { role: 'user', content: question },
+      ],
+    }),
+    signal: AbortSignal.timeout(90000),
   });
-  if (response.stop_reason === 'refusal') return "I can't answer that one.";
-  const text = response.content.filter(b => b.type === 'text').map(b => b.text).join('\n').trim();
-  return text || "I couldn't produce an answer; try asking again.";
+  const json = await response.json().catch(() => null);
+  if (!response.ok || !json?.choices) throw new Error(`OpenRouter returned ${response.status}${json?.error?.message ? `: ${json.error.message}` : ''}`);
+  const choice = json.choices[0];
+  if (choice?.finish_reason === 'refusal' || choice?.native_finish_reason === 'refusal') return "I can't answer that one.";
+  return String(choice?.message?.content ?? '').trim() || "I couldn't produce an answer; try asking again.";
 }
 
 const clean = text => String(text ?? '').replace(/<@[A-Z0-9]+>/g, '').trim();
@@ -108,8 +114,8 @@ export async function handleEvent(env, event, fetchImpl = fetch) {
   }
   const latest = await env.SPEND_BUCKET.get('latest.json').then(o => o?.json()).catch(() => null);
   let text;
-  try { text = await answer(env, clean(event.text) || 'Give me a short overview of AI spend.', history, latest); }
-  catch (error) { console.error(`claude failed: ${error.message}`); text = `Something went wrong answering that (${String(error.message).slice(0, 120)}).`; }
+  try { text = await answer(env, clean(event.text) || 'Give me a short overview of AI spend.', history, latest, fetchImpl); }
+  catch (error) { console.error(`model call failed: ${error.message}`); text = `Something went wrong answering that (${String(error.message).slice(0, 120)}).`; }
   await reply(text);
 }
 

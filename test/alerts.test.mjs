@@ -7,18 +7,18 @@ const charge = (usd, at = '2026-12-02T08:00:00Z') => ({ at, category: 'openroute
 const body = (charges, or) => ({ status: 'ok', data: { charges, categories: [{ id: 'openrouter', name: 'OpenRouter', total: 9000, projected: 120000 }], days: [{ date: '2026-12-01', byCategory: { openrouter: 6330 } }] }, openrouter: or ? { status: 'ok', data: or } : undefined });
 
 test('a large charge is posted once, and not on the first run', () => {
-  const first = decide({ body: body([charge(6330)]), state: { summaryDate: '2026-12-02' }, now });
+  const first = decide({ body: body([charge(16330)]), state: { summaryDate: '2026-12-02' }, now });
   assert.equal(first.messages.length, 0);
-  const second = decide({ body: body([charge(6330), charge(6330, '2026-12-02T09:00:00Z'), charge(50, '2026-12-02T09:01:00Z')]), state: first.state, now });
+  const second = decide({ body: body([charge(16330), charge(16330, '2026-12-02T09:00:00Z'), charge(50, '2026-12-02T09:01:00Z')]), state: first.state, now });
   assert.equal(second.messages.length, 1);
-  assert.match(second.messages[0], /OpenRouter card charge of \$6,330/);
-  assert.equal(decide({ body: body([charge(6330), charge(6330, '2026-12-02T09:00:00Z')]), state: second.state, now }).messages.length, 0);
+  assert.match(second.messages[0], /OpenRouter card charge of \$16,330/);
+  assert.equal(decide({ body: body([charge(16330), charge(16330, '2026-12-02T09:00:00Z')]), state: second.state, now }).messages.length, 0);
 });
 
 test('daily summary goes out once after 08:00 UTC', () => {
   const r = decide({ body: body([]), state: { seenCharges: [] }, now });
   assert.equal(r.messages.length, 1);
-  assert.match(r.messages[0], /Tuesday 1 December: \$6,330 on cards/);
+  assert.match(r.messages[0], /Tuesday 1 December\*\n\*Cards: \$6,330\*/);
   assert.equal(decide({ body: body([]), state: r.state, now }).messages.length, 0);
   assert.equal(decide({ body: body([]), state: { seenCharges: [] }, now: new Date('2026-12-02T07:50:00Z') }).messages.length, 0);
 });

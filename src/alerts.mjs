@@ -4,7 +4,7 @@
 //
 // What it posts:
 // - a daily summary, on the first run after DAILY_SUMMARY_HOUR (UTC, default 8);
-// - any new AI card charge of LARGE_CHARGE_USD or more (default 2000);
+// - any new AI card charge of LARGE_CHARGE_USD or more (default 10000; routine $6k OpenRouter top-ups stay quiet);
 // - an OpenRouter spike: the last hour's usage at SPIKE_FACTOR (default 3) times the
 //   30-day hourly average and at least SPIKE_MIN_USD (default 100); at most every 3 hours;
 // - OpenRouter credit below OPENROUTER_LOW_CREDIT_USD (if set), at most every 3 hours;
@@ -42,7 +42,7 @@ export function decide({ body, accounts, state = {}, env = {}, now = new Date() 
 
   // Large card charges: remember what has been seen; on the very first run, only remember.
   if (data) {
-    const large = num(env.LARGE_CHARGE_USD, 2000);
+    const large = num(env.LARGE_CHARGE_USD, 10000);
     const keys = data.charges.map(chargeKey);
     if (Array.isArray(state.seenCharges)) {
       const seen = new Set(state.seenCharges);
@@ -69,6 +69,9 @@ export function decide({ body, accounts, state = {}, env = {}, now = new Date() 
         next.spikeAt = t;
       }
     }
+    // The all-time total at the first run of each day: the difference between two days is a
+    // day's usage, accurate to one run (10 minutes).
+    if (state.orDayStart?.date !== today) { next.orDayStart = { date: today, used: or.totalUsed }; next.orPrevDayStart = state.orDayStart ?? null; }
     const low = num(env.OPENROUTER_LOW_CREDIT_USD, null);
     if (low != null && or.balance != null && or.balance < low && !(state.orLowAt > t - 3 * HOUR)) {
       out.push(`:warning: *OpenRouter credit is low:* ${usd(or.balance)} left (alert below ${usd(low)}).`);
@@ -90,18 +93,41 @@ export function decide({ body, accounts, state = {}, env = {}, now = new Date() 
     }
   }
 
-  // Daily summary, once a day after the set hour.
+  // Daily summary, once a day after the set hour. Only vendors with spend are listed.
   if (data && now.getUTCHours() >= num(env.DAILY_SUMMARY_HOUR, 8) && state.summaryDate !== today) {
-    const yesterday = new Date(t - 24 * HOUR).toISOString().slice(0, 10);
+    const dayStr = k => new Date(t - k * 24 * HOUR).toISOString().slice(0, 10);
+    const yesterday = dayStr(1), week = [1, 2, 3, 4, 5, 6, 7].map(dayStr);
     const y = data.days.find(d => d.date === yesterday)?.byCategory ?? {};
-    const lines = data.categories.map(c => `• ${c.name}: ${usd(y[c.id] ?? 0)} yesterday, ${usd(c.total)} this month${c.projected != null && data.month?.elapsedDays >= 7 ? ` (on track for ${usd(c.projected)})` : ''}`);
-    const orDay = or?.days?.find(d => d.date === yesterday);
-    if (orDay) {
-      const top = Object.entries(orDay.byModel).filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([m, v]) => `${m.replace(/^[^/]+\//, '')} ${usd(v)}`);
-      lines.push(`• OpenRouter usage yesterday: ${usd(orDay.total)}${top.length ? `, mostly ${top.join(', ')}` : ''}${or.balance != null ? `. Credit left: ${usd(or.balance)}` : ''}`);
+    const dayTotal = date => Object.values(data.days.find(d => d.date === date)?.byCategory ?? {}).reduce((a, b) => a + b, 0);
+    const cardTotal = dayTotal(yesterday), cardAvg = week.reduce((a, d) => a + dayTotal(d), 0) / 7;
+    const lines = [`*Cards: ${usd(cardTotal)}* (7-day average ${usd(cardAvg)} a day)`];
+    for (const c of data.categories) {
+      if (!(y[c.id] > 0)) continue;
+      let note = '';
+      if (c.id === 'openrouter') {
+        const topUps = data.charges.filter(x => x.category === 'openrouter' && x.at.slice(0, 10) === yesterday);
+        const same = topUps.length > 1 && topUps.every(x => x.amount === topUps[0].amount && x.currency === topUps[0].currency);
+        if (topUps.length) note = ` (${topUps.length} credit top-up${topUps.length > 1 ? 's' : ''}${same ? ` of ${usd(topUps[0].usd)}` : ''})`;
+      }
+      lines.push(`• ${c.name}: ${usd(y[c.id])}${note}`);
     }
-    const cardTotal = data.categories.reduce((a, c) => a + (y[c.id] ?? 0), 0);
-    out.push(`*AI spend for ${new Date(`${yesterday}T12:00:00Z`).toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' })}: ${usd(cardTotal)} on cards*\n${lines.join('\n')}`);
+
+    if (or) {
+      const orDay = or.days?.find(d => d.date === yesterday);
+      const fromSamples = next.orPrevDayStart?.date === yesterday && next.orDayStart?.date === today ? next.orDayStart.used - next.orPrevDayStart.used
+        : state.orPrevDayStart?.date === yesterday && state.orDayStart?.date === today ? state.orDayStart.used - state.orPrevDayStart.used : null;
+      const used = orDay?.total ?? fromSamples;
+      const recent = (or.days ?? []).filter(d => week.includes(d.date));
+      const avg = recent.length ? recent.reduce((a, d) => a + d.total, 0) / recent.length : null;
+      if (used != null) {
+        const top = orDay ? Object.entries(orDay.byModel).filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([m, v]) => `${m.replace(/^[^/]+\//, '')} ${usd(v)}`) : [];
+        lines.push(`*OpenRouter usage: ${usd(used)}*${avg != null ? ` (7-day average ${usd(avg)} a day)` : ''}${top.length ? `\n• Mostly ${top.join(', ')}` : ''}${or.balance != null ? `\n• Credit left: ${usd(or.balance)}` : ''}`);
+      } else if (or.balance != null) lines.push(`*OpenRouter credit left: ${usd(or.balance)}* (yesterday's usage is not in yet)`);
+    }
+
+    const month = data.categories.filter(c => c.total > 0).map(c => `${c.name} ${usd(c.total)}${c.projected != null && data.month?.elapsedDays >= 7 ? ` (on track for ${usd(c.projected)})` : ''}`);
+    if (month.length) lines.push(`*${new Date(t).toLocaleDateString('en-GB', { month: 'long' })} so far:* ${month.join(', ')}`);
+    out.push(`*AI spend, ${new Date(`${yesterday}T12:00:00Z`).toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' })}*\n${lines.join('\n')}`);
     next.summaryDate = today;
   }
 
