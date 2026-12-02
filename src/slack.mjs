@@ -1,0 +1,125 @@
+// The AI spend bot: answers questions in Slack when tagged in #ai-spend or messaged directly.
+// Slack sends events to POST /slack/events; every request must carry a valid Slack signature
+// (SLACK_SIGNING_SECRET), anything else gets a 401. Only members of the #ai-spend channel
+// (SLACK_CHANNEL_ID) get answers, and only in that channel or in a DM, because the answers
+// carry the company's AI spend. Claude answers from the latest summary in R2.
+import Anthropic from '@anthropic-ai/sdk';
+
+const SLACK = 'https://slack.com/api';
+const enc = new TextEncoder();
+
+export async function verifySlack(request, body, secret, now = Date.now()) {
+  const ts = request.headers.get('x-slack-request-timestamp');
+  const sig = request.headers.get('x-slack-signature') ?? '';
+  if (!secret || !ts || Math.abs(now / 1000 - Number(ts)) > 300) return false;
+  const key = await crypto.subtle.importKey('raw', enc.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const mac = new Uint8Array(await crypto.subtle.sign('HMAC', key, enc.encode(`v0:${ts}:${body}`)));
+  const want = `v0=${[...mac].map(b => b.toString(16).padStart(2, '0')).join('')}`;
+  if (want.length !== sig.length) return false;
+  let diff = 0;
+  for (let i = 0; i < want.length; i++) diff |= want.charCodeAt(i) ^ sig.charCodeAt(i);
+  return diff === 0;
+}
+
+async function slack(env, method, params, fetchImpl = fetch) {
+  const response = await fetchImpl(`${SLACK}/${method}`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${env.SLACK_BOT_TOKEN}`, 'content-type': 'application/json; charset=utf-8' },
+    body: JSON.stringify(params),
+  });
+  const json = await response.json();
+  if (!json.ok) throw new Error(`Slack ${method}: ${json.error}`);
+  return json;
+}
+
+async function channelMembers(env, fetchImpl) {
+  const ids = [];
+  let cursor;
+  do {
+    const page = await slack(env, 'conversations.members', { channel: env.SLACK_CHANNEL_ID, limit: 200, ...(cursor ? { cursor } : {}) }, fetchImpl);
+    ids.push(...page.members);
+    cursor = page.response_metadata?.next_cursor;
+  } while (cursor);
+  return new Set(ids);
+}
+
+// What Claude sees: the latest summary, trimmed to what questions need.
+export function context(latest) {
+  const d = latest?.data, or = latest?.openrouter?.data;
+  return JSON.stringify({
+    updatedAt: latest?.updatedAt, revolutStatus: latest?.status, revolutError: latest?.error,
+    cardSpend: d && {
+      currency: 'USD (converted at the rates given)', rates: d.rates, month: d.month,
+      byVendorThisMonth: d.categories, months: d.months, weeks: d.weeks, days: d.days,
+      charges: d.charges,
+    },
+    openrouterUsage: or ?? null, openrouterStatus: latest?.openrouter?.status ?? 'off', openrouterError: latest?.openrouter?.error ?? null,
+  });
+}
+
+const SYSTEM = `You are the AI spend bot in Cursive's Slack. Cursive is a post-training AI lab. You answer questions about the company's AI spend from the data below, which a Cloudflare Worker refreshes every 10 minutes.
+
+The data has two independent sources:
+- cardSpend: card charges from Revolut Business to AI vendors (OpenRouter, OpenAI, Anthropic, Cursor), converted to USD. OpenRouter card charges are credit top-ups, not usage.
+- openrouterUsage: what OpenRouter says was actually used, by API key, model and day (last 30 completed UTC days), plus credit balance.
+Compute (GPUs) is bought on contracts, not cards, so it is not here; say so if asked.
+
+Answer in Slack mrkdwn (*bold*, bullet lists with •), briefly: lead with the number, then a line or two of explanation. Use dollar amounts rounded to whole dollars. Never invent figures: if the data cannot answer the question, say what is missing. If revolutStatus or openrouterStatus is not "ok", mention that those figures may be stale. Do not use em dashes.`;
+
+export async function answer(env, question, history, latest) {
+  const client = new Anthropic({ apiKey: env.ANTHROPIC_API_KEY });
+  const response = await client.beta.messages.create({
+    model: 'claude-opus-5-5',
+    max_tokens: 4000,
+    output_config: { effort: 'low' },
+    betas: ['server-side-fallback-2026-07-01'],
+    fallbacks: 'default',
+    cache_control: { type: 'ephemeral' },
+    system: [{ type: 'text', text: SYSTEM }, { type: 'text', text: `<data>\n${context(latest)}\n</data>` }],
+    messages: [...history, { role: 'user', content: question }],
+  });
+  if (response.stop_reason === 'refusal') return "I can't answer that one.";
+  const text = response.content.filter(b => b.type === 'text').map(b => b.text).join('\n').trim();
+  return text || "I couldn't produce an answer; try asking again.";
+}
+
+const clean = text => String(text ?? '').replace(/<@[A-Z0-9]+>/g, '').trim();
+
+export async function handleEvent(env, event, fetchImpl = fetch) {
+  if (event.bot_id || event.subtype) return;
+  const isDm = event.channel_type === 'im';
+  if (!(isDm && event.type === 'message') && !(event.type === 'app_mention' && event.channel === env.SLACK_CHANNEL_ID)) return;
+  const thread = event.thread_ts ?? event.ts;
+  const reply = text => slack(env, 'chat.postMessage', { channel: event.channel, thread_ts: isDm && !event.thread_ts ? undefined : thread, text }, fetchImpl);
+
+  if (!(await channelMembers(env, fetchImpl)).has(event.user)) {
+    await reply('Only members of #ai-spend can ask me about spend. Ask someone in the channel to add you.');
+    return;
+  }
+  // Earlier messages in the same thread, so follow-ups make sense.
+  let history = [];
+  if (event.thread_ts) {
+    const replies = await slack(env, 'conversations.replies', { channel: event.channel, ts: event.thread_ts, limit: 30 }, fetchImpl);
+    history = replies.messages.filter(m => m.ts !== event.ts && m.text)
+      .map(m => ({ role: m.bot_id ? 'assistant' : 'user', content: clean(m.text) }));
+    while (history.length && history[0].role !== 'user') history.shift();
+    history = history.reduce((out, m) => { if (out.length && out.at(-1).role === m.role) out.at(-1).content += `\n${m.content}`; else out.push({ ...m }); return out; }, []);
+    if (history.length && history.at(-1).role === 'user') history.push({ role: 'assistant', content: '(no reply)' });
+  }
+  const latest = await env.SPEND_BUCKET.get('latest.json').then(o => o?.json()).catch(() => null);
+  let text;
+  try { text = await answer(env, clean(event.text) || 'Give me a short overview of AI spend.', history, latest); }
+  catch (error) { console.error(`claude failed: ${error.message}`); text = `Something went wrong answering that (${String(error.message).slice(0, 120)}).`; }
+  await reply(text);
+}
+
+export async function handleSlack(request, env, ctx, fetchImpl = fetch) {
+  const body = await request.text();
+  if (!(await verifySlack(request, body, env.SLACK_SIGNING_SECRET))) return new Response('Unauthorized', { status: 401 });
+  const payload = JSON.parse(body);
+  if (payload.type === 'url_verification') return new Response(payload.challenge, { headers: { 'content-type': 'text/plain' } });
+  // Slack retries if we are slow; the first delivery is already being answered.
+  if (request.headers.get('x-slack-retry-num')) return new Response('ok');
+  if (payload.type === 'event_callback') ctx.waitUntil(handleEvent(env, payload.event, fetchImpl).catch(e => console.error(`slack event failed: ${e.message}`)));
+  return new Response('ok');
+}

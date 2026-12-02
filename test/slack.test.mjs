@@ -1,0 +1,36 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createHmac } from 'node:crypto';
+import { verifySlack, handleSlack } from '../src/slack.mjs';
+
+const secret = 's3cret';
+const signed = (body, ts = Math.floor(Date.now() / 1000), extra = {}) => new Request('https://x/slack/events', { method: 'POST', body,
+  headers: { 'x-slack-request-timestamp': String(ts), 'x-slack-signature': `v0=${createHmac('sha256', secret).update(`v0:${ts}:${body}`).digest('hex')}`, ...extra } });
+
+test('Slack signatures are checked', async () => {
+  const body = '{"type":"url_verification","challenge":"abc"}';
+  assert.equal(await verifySlack(signed(body), body, secret), true);
+  assert.equal(await verifySlack(signed(body), body, 'wrong'), false);
+  assert.equal(await verifySlack(signed(body, 1000), body, secret), false);
+  const r = await handleSlack(signed(body), { SLACK_SIGNING_SECRET: secret }, { waitUntil() {} });
+  assert.equal(await r.text(), 'abc');
+  const bad = await handleSlack(new Request('https://x', { method: 'POST', body }), { SLACK_SIGNING_SECRET: secret }, { waitUntil() {} });
+  assert.equal(bad.status, 401);
+});
+
+test('non-members are turned away; mentions outside the channel are ignored', async () => {
+  const posts = [];
+  const fakeFetch = async (url, init) => {
+    const p = JSON.parse(init.body);
+    if (url.endsWith('conversations.members')) return { json: async () => ({ ok: true, members: ['U1'] }) };
+    if (url.endsWith('chat.postMessage')) { posts.push(p); return { json: async () => ({ ok: true }) }; }
+    throw new Error(url);
+  };
+  const env = { SLACK_SIGNING_SECRET: secret, SLACK_CHANNEL_ID: 'C1', SLACK_BOT_TOKEN: 't' };
+  const run = async event => { const jobs = []; await handleSlack(signed(JSON.stringify({ type: 'event_callback', event })), env, { waitUntil: p => jobs.push(p) }, fakeFetch); await Promise.all(jobs); };
+  await run({ type: 'app_mention', channel: 'C1', user: 'U2', text: '<@B> spend?', ts: '1' });
+  assert.match(posts[0].text, /Only members of #ai-spend/);
+  await run({ type: 'app_mention', channel: 'C9', user: 'U1', text: 'spend?', ts: '2' });
+  await run({ type: 'message', channel_type: 'im', bot_id: 'B', text: 'hi', ts: '3' });
+  assert.equal(posts.length, 1);
+});

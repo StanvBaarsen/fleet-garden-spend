@@ -4,14 +4,16 @@
   "name": "fleet-garden-spend",
   "main": "src/index.mjs",
   "compatibility_date": "2026-11-01",
-  "workers_dev": false,
+  // workers.dev serves only POST /slack/events, which needs a valid Slack signature.
+  "workers_dev": true,
   "preview_urls": false,
   "triggers": { "crons": ["*/10 * * * *"] },
-  "vars": { "HISTORY_FROM": "2026-09-01" },
+  "vars": { "HISTORY_FROM": "2026-09-01", "SLACK_CHANNEL_ID": "C0CNPQ472UE" },
   // Private bucket; Fleet Garden reads it with a read-only token scoped to this bucket.
   "r2_buckets": [{ "binding": "SPEND_BUCKET", "bucket_name": "fleet-garden-spend" }],
   "observability": { "enabled": true }
   // Secrets: REVOLUT_EXPENSES_KEY, OPENROUTER_MANAGEMENT_KEY (read-only), optionally
   // SPEND_BUDGETS (JSON of monthly USD budgets by category id), SLACK_WEBHOOK_URL (#ai-spend)
-  // and REVOLUT_ACCOUNTS_KEY (reads account balances). Alert settings: see src/alerts.mjs.
+  // REVOLUT_ACCOUNTS_KEY (reads account balances), and for the chat bot SLACK_BOT_TOKEN,
+  // SLACK_SIGNING_SECRET and ANTHROPIC_API_KEY. Alert settings: see src/alerts.mjs.
 }
