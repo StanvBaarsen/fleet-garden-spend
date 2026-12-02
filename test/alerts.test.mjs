@@ -23,15 +23,15 @@ test('daily summary goes out once after 08:00 UTC', () => {
   assert.equal(decide({ body: body([]), state: { seenCharges: [] }, now: new Date('2026-12-02T07:50:00Z') }).messages.length, 0);
 });
 
-test('low balance repeats every run; a missing account is named', () => {
-  const env = { BALANCE_ACCOUNT: 'Tech / software expenditures', LOW_BALANCE: '5000' };
+test('low balance repeats every run', () => {
+  const env = { BALANCE_ACCOUNT: 'Tech/Software Expenditure', LOW_BALANCE: '5000' };
   const state = { seenCharges: [], summaryDate: '2026-12-02' };
-  const low = [{ name: 'Tech / software expenditures', balance: 1200, currency: 'GBP' }];
+  const low = { name: 'Tech/Software Expenditure', balance: 1200, currency: 'USD' };
   const a = decide({ body: body([]), accounts: low, state, env, now });
-  assert.match(a.messages[0], /low: £1,200/);
+  assert.match(a.messages[0], /low: US\$1,200/);
   assert.equal(decide({ body: body([]), accounts: low, state: a.state, env, now }).messages.length, 1);
-  assert.equal(decide({ body: body([]), accounts: [{ ...low[0], balance: 9000 }], state, env, now }).messages.length, 0);
-  assert.match(decide({ body: body([]), accounts: [{ name: 'Main', balance: 1, currency: 'GBP' }], state, env, now }).messages[0], /No Revolut account called/);
+  assert.equal(decide({ body: body([]), accounts: { ...low, balance: 9000 }, state, env, now }).messages.length, 0);
+  assert.match(decide({ body: body([]), accounts: new Error('no active Revolut account called "x"'), state, env, now }).messages[0], /Could not read the Revolut balance/);
 });
 
 test('OpenRouter spike against the 30-day hourly average', () => {

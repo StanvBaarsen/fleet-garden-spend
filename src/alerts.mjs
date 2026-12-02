@@ -9,7 +9,8 @@
 //   30-day hourly average and at least SPIKE_MIN_USD (default 100); at most every 3 hours;
 // - OpenRouter credit below OPENROUTER_LOW_CREDIT_USD (if set), at most every 3 hours;
 // - the Revolut account named BALANCE_ACCOUNT below LOW_BALANCE, on every run (10 minutes)
-//   until it is topped up. Needs REVOLUT_ACCOUNTS_KEY, a key that can read account balances.
+//   until it is topped up. Needs REVOLUT_ACCOUNTS_KEY (reads balances) and, since that key has
+//   signing keys, REVOLUT_ACCOUNTS_SIGNING_KEY (the Ed25519 private key, PEM).
 
 const REVOLUT = 'https://b2b.revolut.com/api/1.0';
 const HOUR = 3600000;
@@ -22,12 +23,29 @@ export async function postSlack(webhook, text, fetchImpl = fetch) {
   if (!response.ok) throw new Error(`Slack webhook returned ${response.status}`);
 }
 
-export async function fetchAccounts({ key, fetch: fetchImpl = fetch }) {
-  const response = await fetchImpl(`${REVOLUT}/accounts`, { headers: { Authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(20000) });
+// Revolut keys with signing keys need every request signed: Ed25519 over
+// timestamp + METHOD + path + query + body, base64, in Revolut-Api-Signature
+// (developer.revolut.com/docs/guides/api-console/make-a-request, read 2 Dec 2026).
+async function signedHeaders(pem, method, path, query = '', body = '') {
+  const der = Uint8Array.from(atob(pem.replace(/-----[^-]+-----|\s/g, '')), ch => ch.charCodeAt(0));
+  const key = await crypto.subtle.importKey('pkcs8', der, { name: 'Ed25519' }, false, ['sign']);
+  const ts = String(Date.now());
+  const sig = new Uint8Array(await crypto.subtle.sign({ name: 'Ed25519' }, key, new TextEncoder().encode(ts + method + path + query + body)));
+  return { 'Revolut-Api-Timestamp': ts, 'Revolut-Api-Signature': btoa(String.fromCharCode(...sig)) };
+}
+
+// Returns only the named account: the key can see every balance, and nothing else leaves here.
+export async function fetchAccount({ key, signingKey, name, fetch: fetchImpl = fetch }) {
+  const path = '/api/1.0/accounts';
+  const headers = { Authorization: `Bearer ${key}`, ...(signingKey ? await signedHeaders(signingKey, 'GET', path) : {}) };
+  const response = await fetchImpl(`https://b2b.revolut.com${path}`, { headers, signal: AbortSignal.timeout(20000) });
   if (!response.ok) throw Object.assign(new Error(`Revolut /accounts returned ${response.status}`), { upstream: response.status });
   const rows = await response.json();
   if (!Array.isArray(rows)) throw new Error('Revolut /accounts returned an unexpected response');
-  return rows.filter(a => a.state !== 'inactive').map(a => ({ name: String(a.name ?? ''), balance: Number(a.balance), currency: a.currency }));
+  const want = String(name).trim().toLowerCase();
+  const a = rows.find(r => r.state !== 'inactive' && String(r.name ?? '').trim().toLowerCase() === want);
+  if (!a) throw new Error(`no active Revolut account called "${name}"`);
+  return { name: a.name, balance: Number(a.balance), currency: a.currency };
 }
 
 const chargeKey = c => `${c.at}|${c.category}|${c.amount}|${c.currency}`;
@@ -83,12 +101,9 @@ export function decide({ body, accounts, state = {}, env = {}, now = new Date() 
   if (accounts instanceof Error) {
     if (!(state.balanceErrorAt > t - 6 * HOUR)) { out.push(`:x: Could not read the Revolut balance: ${accounts.message}.`); next.balanceErrorAt = t; }
   } else if (accounts) {
-    const want = (env.BALANCE_ACCOUNT ?? '').trim().toLowerCase();
-    const account = accounts.find(a => a.name.trim().toLowerCase() === want);
+    const account = accounts;
     const low = num(env.LOW_BALANCE, null);
-    if (!account) {
-      if (!(state.balanceErrorAt > t - 6 * HOUR)) { out.push(`:x: No Revolut account called "${env.BALANCE_ACCOUNT}". Accounts the key sees: ${accounts.map(a => a.name).join(', ') || 'none'}.`); next.balanceErrorAt = t; }
-    } else if (low != null && account.balance < low) {
+    if (low != null && account.balance < low) {
       out.push(`:rotating_light: *${account.name} is low: ${money(account.balance, account.currency)}* (alert below ${money(low, account.currency)}). Top it up; this repeats every 10 minutes until then.`);
     }
   }
@@ -148,7 +163,7 @@ export async function alert(env, body, now = new Date(), fetchImpl = fetch) {
   const state = await env.SPEND_BUCKET.get('alerts/state.json').then(o => o?.json()).catch(() => null) ?? {};
   let accounts = null;
   if (env.REVOLUT_ACCOUNTS_KEY && env.BALANCE_ACCOUNT) {
-    try { accounts = await fetchAccounts({ key: env.REVOLUT_ACCOUNTS_KEY, fetch: fetchImpl }); }
+    try { accounts = await fetchAccount({ key: env.REVOLUT_ACCOUNTS_KEY, signingKey: env.REVOLUT_ACCOUNTS_SIGNING_KEY, name: env.BALANCE_ACCOUNT, fetch: fetchImpl }); }
     catch (error) { accounts = new Error(error.upstream === 401 || error.upstream === 403 ? 'Revolut refused the accounts key' : error.message); }
   }
   const { messages, state: next } = decide({ body, accounts, state, env, now });

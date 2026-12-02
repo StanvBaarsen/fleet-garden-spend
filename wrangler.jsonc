@@ -8,12 +8,12 @@
   "workers_dev": true,
   "preview_urls": false,
   "triggers": { "crons": ["*/10 * * * *"] },
-  "vars": { "HISTORY_FROM": "2026-09-01", "SLACK_CHANNEL_ID": "C0CNPQ472UE" },
+  "vars": { "HISTORY_FROM": "2026-09-01", "SLACK_CHANNEL_ID": "C0CNPQ472UE", "BALANCE_ACCOUNT": "Tech/Software Expenditure" },
   // Private bucket; Fleet Garden reads it with a read-only token scoped to this bucket.
   "r2_buckets": [{ "binding": "SPEND_BUCKET", "bucket_name": "fleet-garden-spend" }],
   "observability": { "enabled": true }
   // Secrets: REVOLUT_EXPENSES_KEY, OPENROUTER_MANAGEMENT_KEY (read-only), optionally
   // SPEND_BUDGETS (JSON of monthly USD budgets by category id), SLACK_WEBHOOK_URL (#ai-spend)
-  // REVOLUT_ACCOUNTS_KEY (reads account balances), and for the chat bot SLACK_BOT_TOKEN,
+  // REVOLUT_ACCOUNTS_KEY (reads account balances) with REVOLUT_ACCOUNTS_SIGNING_KEY (its Ed25519 private key), and for the chat bot SLACK_BOT_TOKEN,
   // SLACK_SIGNING_SECRET and OPENAI_API_KEY. Alert settings: see src/alerts.mjs.
 }
