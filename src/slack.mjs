@@ -22,8 +22,9 @@ export async function verifySlack(request, body, secret, now = Date.now()) {
 async function slack(env, method, params, fetchImpl = fetch) {
   const response = await fetchImpl(`${SLACK}/${method}`, {
     method: 'POST',
-    headers: { authorization: `Bearer ${env.SLACK_BOT_TOKEN}`, 'content-type': 'application/json; charset=utf-8' },
-    body: JSON.stringify(params),
+    // Form-encoded: Slack's read methods (conversations.members, .replies) ignore JSON bodies.
+    headers: { authorization: `Bearer ${env.SLACK_BOT_TOKEN}`, 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams(Object.entries(params).filter(([, v]) => v !== undefined).map(([k, v]) => [k, String(v)])),
   });
   const json = await response.json();
   if (!json.ok) throw new Error(`Slack ${method}: ${json.error}`);
@@ -125,6 +126,13 @@ export async function handleSlack(request, env, ctx, fetchImpl = fetch) {
   if (payload.type === 'url_verification') return new Response(payload.challenge, { headers: { 'content-type': 'text/plain' } });
   // Slack retries if we are slow; the first delivery is already being answered.
   if (request.headers.get('x-slack-retry-num')) return new Response('ok');
-  if (payload.type === 'event_callback') ctx.waitUntil(handleEvent(env, payload.event, fetchImpl).catch(e => console.error(`slack event failed: ${e.message}`)));
+  if (payload.type === 'event_callback') ctx.waitUntil(handleEvent(env, payload.event, fetchImpl).catch(async e => {
+    console.error(`slack event failed: ${e.message}`);
+    // Say so in Slack too, rather than going quiet.
+    const ev = payload.event;
+    if (ev && !ev.bot_id && (ev.channel_type === 'im' || ev.channel === env.SLACK_CHANNEL_ID)) {
+      await slack(env, 'chat.postMessage', { channel: ev.channel, thread_ts: ev.channel_type === 'im' ? undefined : ev.thread_ts ?? ev.ts, text: `Something went wrong: ${String(e.message).slice(0, 200)}` }, fetchImpl).catch(() => {});
+    }
+  }));
   return new Response('ok');
 }

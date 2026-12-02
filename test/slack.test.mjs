@@ -21,7 +21,7 @@ test('Slack signatures are checked', async () => {
 test('non-members are turned away; mentions outside the channel are ignored', async () => {
   const posts = [];
   const fakeFetch = async (url, init) => {
-    const p = JSON.parse(init.body);
+    const p = Object.fromEntries(new URLSearchParams(String(init.body)));
     if (url.endsWith('conversations.members')) return { json: async () => ({ ok: true, members: ['U1'] }) };
     if (url.endsWith('chat.postMessage')) { posts.push(p); return { json: async () => ({ ok: true }) }; }
     throw new Error(url);
