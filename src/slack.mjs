@@ -43,7 +43,7 @@ async function channelMembers(env, fetchImpl) {
 }
 
 // What Claude sees: the latest summary, trimmed to what questions need.
-export function context(latest) {
+export function context(latest, orHistory = null) {
   const d = latest?.data, or = latest?.openrouter?.data;
   return JSON.stringify({
     updatedAt: latest?.updatedAt, revolutStatus: latest?.status, revolutError: latest?.error,
@@ -52,7 +52,7 @@ export function context(latest) {
       byVendorThisMonth: d.categories, months: d.months, weeks: d.weeks, days: d.days,
       charges: d.charges,
     },
-    openrouterUsage: or ?? null, openrouterStatus: latest?.openrouter?.status ?? 'off', openrouterError: latest?.openrouter?.error ?? null,
+    openrouterUsage: or ? { ...or, days: orHistory?.days?.length ? orHistory.days : or.days } : null, openrouterStatus: latest?.openrouter?.status ?? 'off', openrouterError: latest?.openrouter?.error ?? null,
   });
 }
 
@@ -60,14 +60,14 @@ const SYSTEM = `You are the AI spend bot in Cursive's Slack. Cursive is a post-t
 
 The data has two independent sources:
 - cardSpend: card charges from Revolut Business to AI vendors (OpenRouter, OpenAI, Anthropic, Cursor), converted to USD. OpenRouter card charges are credit top-ups, not usage.
-- openrouterUsage: what OpenRouter says was actually used, by API key, model and day (last 30 completed UTC days), plus credit balance.
+- openrouterUsage: what OpenRouter says was actually used, by API key, model and day (every day kept since 31 October 2026; each day splits out the models that were top at the time, the rest is "other"), plus credit balance. It covers only the OpenRouter account the Worker's key can see; card top-ups may also fund other OpenRouter accounts, so top-ups and usage need not match.
 Compute (GPUs) is bought on contracts, not cards, so it is not here; say so if asked.
 
 Answer in Slack mrkdwn (*bold*, bullet lists with •), briefly: lead with the number, then a line or two of explanation. Use dollar amounts rounded to whole dollars. Never invent figures: if the data cannot answer the question, say what is missing. If revolutStatus or openrouterStatus is not "ok", mention that those figures may be stale. Do not use em dashes or ' · ' separators.`;
 
 export const MODEL = 'gpt-6.2-sol';
 
-export async function answer(env, question, history, latest, fetchImpl = fetch) {
+export async function answer(env, question, history, latest, fetchImpl = fetch, orHistory = null) {
   const response = await fetchImpl('https://api.openai.com/v1/chat/completions', {
     method: 'POST',
     headers: { authorization: `Bearer ${env.OPENAI_API_KEY}`, 'content-type': 'application/json' },
@@ -76,7 +76,7 @@ export async function answer(env, question, history, latest, fetchImpl = fetch) 
       max_completion_tokens: 4000,
       messages: [
         // System prompt first, then the data: OpenAI caches the shared prefix automatically.
-        { role: 'system', content: `${SYSTEM}\n\n<data>\n${context(latest)}\n</data>` },
+        { role: 'system', content: `${SYSTEM}\n\n<data>\n${context(latest, orHistory)}\n</data>` },
         ...history, { role: 'user', content: question },
       ],
     }),
@@ -91,14 +91,18 @@ export async function answer(env, question, history, latest, fetchImpl = fetch) 
 
 const clean = text => String(text ?? '').replace(/<@[A-Z0-9]+>/g, '').trim();
 
-export async function handleEvent(env, event, fetchImpl = fetch) {
+export async function handleEvent(env, event, fetchImpl = fetch, botUserId = null) {
   if (event.bot_id || event.subtype) return;
   const isDm = event.channel_type === 'im';
-  if (!(isDm && event.type === 'message') && !(event.type === 'app_mention' && event.channel === env.SLACK_CHANNEL_ID)) return;
+  const inChannel = event.channel === env.SLACK_CHANNEL_ID;
+  // A plain reply in a thread in #ai-spend: answer only if the bot is already in that thread.
+  // Replies that tag the bot arrive as app_mention as well, so they are left to that event.
+  const threadReply = inChannel && event.type === 'message' && event.thread_ts && !(botUserId && String(event.text).includes(`<@${botUserId}>`));
+  if (!(isDm && event.type === 'message') && !(event.type === 'app_mention' && inChannel) && !threadReply) return;
   const thread = event.thread_ts ?? event.ts;
   const reply = text => slack(env, 'chat.postMessage', { channel: event.channel, thread_ts: isDm && !event.thread_ts ? undefined : thread, text }, fetchImpl);
 
-  if (!(await channelMembers(env, fetchImpl)).has(event.user)) {
+  if (!threadReply && !(await channelMembers(env, fetchImpl)).has(event.user)) {
     await reply('Only members of #ai-spend can ask me about spend. Ask someone in the channel to add you.');
     return;
   }
@@ -106,6 +110,7 @@ export async function handleEvent(env, event, fetchImpl = fetch) {
   let history = [];
   if (event.thread_ts) {
     const replies = await slack(env, 'conversations.replies', { channel: event.channel, ts: event.thread_ts, limit: 30 }, fetchImpl);
+    if (threadReply && !replies.messages.some(m => m.bot_id && m.ts !== event.thread_ts && (!botUserId || m.user === botUserId))) return;
     history = replies.messages.filter(m => m.ts !== event.ts && m.text)
       .map(m => ({ role: m.bot_id ? 'assistant' : 'user', content: clean(m.text) }));
     while (history.length && history[0].role !== 'user') history.shift();
@@ -113,8 +118,9 @@ export async function handleEvent(env, event, fetchImpl = fetch) {
     if (history.length && history.at(-1).role === 'user') history.push({ role: 'assistant', content: '(no reply)' });
   }
   const latest = await env.SPEND_BUCKET.get('latest.json').then(o => o?.json()).catch(() => null);
+  const orHistory = await env.SPEND_BUCKET.get('openrouter/days.json').then(o => o?.json()).catch(() => null);
   let text;
-  try { text = await answer(env, clean(event.text) || 'Give me a short overview of AI spend.', history, latest, fetchImpl); }
+  try { text = await answer(env, clean(event.text) || 'Give me a short overview of AI spend.', history, latest, fetchImpl, orHistory); }
   catch (error) { console.error(`model call failed: ${error.message}`); text = `Something went wrong answering that (${String(error.message).slice(0, 120)}).`; }
   await reply(text);
 }
@@ -126,7 +132,7 @@ export async function handleSlack(request, env, ctx, fetchImpl = fetch) {
   if (payload.type === 'url_verification') return new Response(payload.challenge, { headers: { 'content-type': 'text/plain' } });
   // Slack retries if we are slow; the first delivery is already being answered.
   if (request.headers.get('x-slack-retry-num')) return new Response('ok');
-  if (payload.type === 'event_callback') ctx.waitUntil(handleEvent(env, payload.event, fetchImpl).catch(async e => {
+  if (payload.type === 'event_callback') ctx.waitUntil(handleEvent(env, payload.event, fetchImpl, payload.authorizations?.[0]?.user_id ?? null).catch(async e => {
     console.error(`slack event failed: ${e.message}`);
     // Say so in Slack too, rather than going quiet.
     const ev = payload.event;

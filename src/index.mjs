@@ -39,6 +39,13 @@ export async function build(env, now = new Date(), fetchImpl = fetch, previous =
   return body;
 }
 
+// Merge OpenRouter's daily rows into the kept history; newer figures for a day replace older ones.
+export function mergeDays(history, days = []) {
+  const byDate = new Map((history?.days ?? []).map(d => [d.date, d]));
+  for (const d of days) { const date = String(d.date).slice(0, 10); byDate.set(date, { ...d, date }); }
+  return { updatedAt: new Date().toISOString(), days: [...byDate.values()].sort((a, b) => a.date.localeCompare(b.date)) };
+}
+
 export async function publish(env, now = new Date(), fetchImpl = fetch) {
   const previous = await env.SPEND_BUCKET.get('latest.json').then(o => o?.json()).catch(() => null);
   const body = await build(env, now, fetchImpl, previous);
@@ -46,6 +53,13 @@ export async function publish(env, now = new Date(), fetchImpl = fetch) {
   const meta = { httpMetadata: { contentType: 'application/json' } };
   await env.SPEND_BUCKET.put('latest.json', text, meta);
   if (body.status === 'ok') await env.SPEND_BUCKET.put(`daily/${body.sentAt.slice(0, 10)}.json`, text, meta);
+  // OpenRouter only returns the last 30 days, so keep every day we have seen in one file.
+  if (body.openrouter?.status === 'ok') {
+    try {
+      const history = await env.SPEND_BUCKET.get('openrouter/days.json').then(o => o?.json()).catch(() => null);
+      await env.SPEND_BUCKET.put('openrouter/days.json', JSON.stringify(mergeDays(history, body.openrouter.data.days)), meta);
+    } catch (error) { console.error(`openrouter history failed: ${error.message}`); }
+  }
   console.log(body.status === 'ok'
     ? `written: ${body.data.categories.map(c => `${c.id} $${Math.round(c.total)}`).join(', ')}; openrouter ${body.openrouter?.status ?? 'off'}${body.openrouter?.error ? ` (${body.openrouter.error})` : ''}`
     : `revolut failed: ${body.error}`);
