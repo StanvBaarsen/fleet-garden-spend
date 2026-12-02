@@ -67,7 +67,9 @@ Compute (GPUs) is bought on contracts, not cards, so it is not here; say so if a
 
 Answer in Slack mrkdwn (*bold*, bullet lists with •), briefly: lead with the number, then a line or two of explanation. Use dollar amounts rounded to whole dollars. Never invent figures: if the data cannot answer the question, say what is missing. If revolutStatus or openrouterStatus is not "ok", mention that those figures may be stale. Do not use em dashes or ' · ' separators.
 
-You can also change the #ai-spend alert settings with the set_alert_setting tool when someone asks. The current settings and what each means are in <settings>. Work out which setting the request means; if it is ambiguous, ask instead of guessing. After a change, say plainly what changed (old value, new value) and what the alert will now do. Only change settings when asked to.`;
+You can also change the #ai-spend alert settings with the set_alert_setting tool when someone asks. The current settings and what each means are in <settings>. Work out which setting the request means; if it is ambiguous, ask instead of guessing. After a change, say plainly what changed (old value, new value) and what the alert will now do. Only change settings when asked to.
+
+You can delete your own messages (alerts and earlier answers) with the delete_message tool when someone asks you to remove, delete or unsend one. The messages you may delete are listed in <your_messages>, newest last; pick the one the person means (in a thread, "this" or "that" usually means the thread's first message). If it is unclear which one, ask instead of guessing. Never delete anything unasked. After deleting, reply with one short line saying which message you deleted.`;
 
 export const MODEL = 'gpt-6.2-sol';
 
@@ -82,6 +84,12 @@ const TOOLS = [{
     properties: { setting: { type: 'string', enum: Object.keys(SETTINGS) }, value: { type: 'number' } },
     required: ['setting', 'value'], additionalProperties: false,
   },
+}, {
+  type: 'function',
+  name: 'delete_message',
+  description: 'Delete one of your own Slack messages, by its ts from <your_messages>. Use only when the person asks for a message to be removed.',
+  strict: true,
+  parameters: { type: 'object', properties: { ts: { type: 'string' } }, required: ['ts'], additionalProperties: false },
 }];
 
 async function respond(env, input, fetchImpl) {
@@ -96,12 +104,14 @@ async function respond(env, input, fetchImpl) {
   return json.output;
 }
 
-export async function answer(env, question, history, latest, fetchImpl = fetch, orHistory = null, who = 'someone') {
+// deletable: the bot's own messages the person may ask it to delete ({ ts, text }), and
+// remove(ts), which deletes one in Slack.
+export async function answer(env, question, history, latest, fetchImpl = fetch, orHistory = null, who = 'someone', deletable = [], remove = null) {
   const settings = await loadSettings(env);
   const described = Object.fromEntries(Object.entries(SETTINGS).map(([k, v]) => [k, { value: settings[k], means: v.about, allowed: `${v.min} to ${v.max}` }]));
   const input = [
     // Instructions first, then the data: OpenAI caches the shared prefix automatically.
-    { role: 'system', content: `${SYSTEM}\n\n<data>\n${context(latest, orHistory)}\n</data>\n\n<settings>\n${JSON.stringify(described)}\n</settings>` },
+    { role: 'system', content: `${SYSTEM}\n\n<data>\n${context(latest, orHistory)}\n</data>\n\n<settings>\n${JSON.stringify(described)}\n</settings>\n\n<your_messages>\n${JSON.stringify(deletable.map(m => ({ ts: m.ts, posted: new Date(Number(m.ts) * 1000).toISOString(), text: String(m.text ?? '').slice(0, 300) })))}\n</your_messages>` },
     ...history, { role: 'user', content: question },
   ];
   for (let round = 0; round < 4; round++) {
@@ -117,8 +127,15 @@ export async function answer(env, question, history, latest, fetchImpl = fetch, 
       let result;
       try {
         const args = JSON.parse(call.arguments);
-        result = { ok: true, ...(await setSetting(env, args.setting, args.value, who)) };
-        console.log(`setting changed by ${who}: ${result.setting} ${result.from} -> ${result.to}`);
+        if (call.name === 'delete_message') {
+          if (!remove || !deletable.some(m => m.ts === args.ts)) throw new Error('that is not one of your messages listed in <your_messages>');
+          await remove(args.ts);
+          console.log(`message ${args.ts} deleted at the request of ${who}`);
+          result = { ok: true, deleted: args.ts };
+        } else {
+          result = { ok: true, ...(await setSetting(env, args.setting, args.value, who)) };
+          console.log(`setting changed by ${who}: ${result.setting} ${result.from} -> ${result.to}`);
+        }
       } catch (error) { result = { ok: false, error: error.message }; }
       input.push({ type: 'function_call_output', call_id: call.call_id, output: JSON.stringify(result) });
     }
@@ -146,9 +163,10 @@ export async function handleEvent(env, event, fetchImpl = fetch, botUserId = nul
     return;
   }
   // Earlier messages in the same thread, so follow-ups make sense.
-  let history = [];
+  let history = [], threadMessages = [];
   if (event.thread_ts) {
     const replies = await slack(env, 'conversations.replies', { channel: event.channel, ts: event.thread_ts, limit: 30 }, fetchImpl);
+    threadMessages = replies.messages;
     history = replies.messages.filter(m => m.ts !== event.ts && m.text)
       .map(m => ({ role: m.bot_id ? 'assistant' : 'user', content: clean(m.text) }));
     while (history.length && history[0].role !== 'user') history.shift();
@@ -157,8 +175,15 @@ export async function handleEvent(env, event, fetchImpl = fetch, botUserId = nul
   }
   const latest = await env.SPEND_BUCKET.get('latest.json').then(o => o?.json()).catch(() => null);
   const orHistory = await env.SPEND_BUCKET.get('openrouter/days.json').then(o => o?.json()).catch(() => null);
+  // The bot's own messages it may delete on request: those in this thread plus the channel's
+  // recent ones (alerts arrive by webhook but are posted as the same app, so chat.delete works).
+  const own = await slack(env, 'auth.test', {}, fetchImpl).then(r => r.bot_id).catch(() => null);
+  const recent = await slack(env, 'conversations.history', { channel: event.channel, limit: 20 }, fetchImpl).then(r => r.messages ?? []).catch(() => []);
+  const deletable = [...new Map([...recent, ...threadMessages].filter(m => own && m.bot_id === own).map(m => [m.ts, m])).values()]
+    .sort((a, b) => Number(a.ts) - Number(b.ts));
+  const remove = ts => slack(env, 'chat.delete', { channel: event.channel, ts }, fetchImpl);
   let text;
-  try { text = await answer(env, clean(event.text) || 'Give me a short overview of AI spend.', history, latest, fetchImpl, orHistory, `<@${event.user}>`); }
+  try { text = await answer(env, clean(event.text) || 'Give me a short overview of AI spend.', history, latest, fetchImpl, orHistory, `<@${event.user}>`, deletable, remove); }
   catch (error) { console.error(`model call failed: ${error.message}`); text = `Something went wrong answering that (${String(error.message).slice(0, 120)}).`; }
   await reply(text);
 }

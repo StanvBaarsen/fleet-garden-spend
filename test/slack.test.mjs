@@ -55,3 +55,35 @@ test('every message in #ai-spend gets an answer in its thread; tagged ones only 
   await run({ type: 'message', channel: 'C1', channel_type: 'group', subtype: 'channel_join', user: 'U1', text: 'joined', ts: 'T5' });
   assert.equal(posts.length, 2);
 });
+
+test('the bot deletes its own message when asked, and only its own', async () => {
+  const deleted = [], posts = [];
+  let round = 0;
+  const fakeFetch = async (url, init) => {
+    const p = Object.fromEntries(new URLSearchParams(String(init.body)));
+    if (url.endsWith('auth.test')) return { json: async () => ({ ok: true, bot_id: 'B' }) };
+    if (url.endsWith('conversations.history')) return { json: async () => ({ ok: true, messages: [{ ts: '100.1', bot_id: 'B', text: 'Spike alert' }, { ts: '100.2', user: 'U1', text: 'human' }, { ts: '100.3', bot_id: 'OTHER', text: 'other app' }] }) };
+    if (url.endsWith('conversations.replies')) return { json: async () => ({ ok: true, messages: [{ ts: '100.1', bot_id: 'B', text: 'Spike alert' }, { ts: '100.5', user: 'U1', text: 'delete this' }] }) };
+    if (url.endsWith('chat.delete')) { deleted.push(p.ts); return { json: async () => ({ ok: true }) }; }
+    if (url.endsWith('chat.postMessage')) { posts.push(p); return { json: async () => ({ ok: true }) }; }
+    if (url.includes('openai.com')) {
+      const body = JSON.parse(init.body);
+      const listed = JSON.parse(body.input[0].content.match(/<your_messages>\n(.*)\n<\/your_messages>/s)[1]);
+      assert.deepEqual(listed.map(m => m.ts), ['100.1']);
+      round++;
+      if (round === 1) return { ok: true, json: async () => ({ output: [{ type: 'function_call', name: 'delete_message', call_id: 'c1', arguments: '{"ts":"100.3"}' }] }) };
+      if (round === 2) {
+        assert.match(body.input.at(-1).output, /not one of your messages/);
+        return { ok: true, json: async () => ({ output: [{ type: 'function_call', name: 'delete_message', call_id: 'c2', arguments: '{"ts":"100.1"}' }] }) };
+      }
+      return { ok: true, json: async () => ({ output: [{ type: 'message', content: [{ type: 'output_text', text: 'Deleted the spike alert.' }] }] }) };
+    }
+    throw new Error(url);
+  };
+  const env = { SLACK_SIGNING_SECRET: secret, SLACK_CHANNEL_ID: 'C1', SLACK_BOT_TOKEN: 't', OPENAI_API_KEY: 'k', SPEND_BUCKET: { get: async () => null } };
+  const jobs = [];
+  await handleSlack(signed(JSON.stringify({ type: 'event_callback', authorizations: [{ user_id: 'BOT' }], event: { type: 'message', channel: 'C1', channel_type: 'group', user: 'U1', text: 'delete this', ts: '100.5', thread_ts: '100.1' } })), env, { waitUntil: p => jobs.push(p) }, fakeFetch);
+  await Promise.all(jobs);
+  assert.deepEqual(deleted, ['100.1']);
+  assert.equal(posts.at(-1).text, 'Deleted the spike alert.');
+});
