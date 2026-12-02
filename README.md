@@ -24,7 +24,7 @@ Fleet Garden reads that bucket with a read-only token scoped to it.
 | `SLACK_WEBHOOK_URL` (optional) | Incoming webhook for the private #ai-spend channel; turns alerts on |
 | `REVOLUT_ACCOUNTS_KEY` (optional) | Revolut key that can read account balances, for the low-balance alert |
 | `SLACK_BOT_TOKEN`, `SLACK_SIGNING_SECRET` (optional) | The AI spend bot in Slack (app A0CNLFSLHC5) |
-| `OPENROUTER_CHAT_KEY` (optional) | OpenRouter inference key the bot uses to call Claude Sonnet 5.5 |
+| `OPENAI_API_KEY` (optional) | OpenAI key the bot uses to call gpt-6.2-sol |
 | `SPEND_BUDGETS` (optional) | JSON of monthly USD budgets by category id, e.g. `{"openrouter":250000}` |
 
 ## Slack alerts
@@ -33,7 +33,7 @@ Fleet Garden reads that bucket with a read-only token scoped to it.
 
 ## Asking the bot
 
-Tag @AI spend in #ai-spend, or message it directly. Slack sends the event to `POST /slack/events` on the Worker's workers.dev address (the only public route; requests without a valid Slack signature get a 401). Only members of #ai-spend get answers. The bot answers with Claude Sonnet 5.5 through OpenRouter, from the latest summary in R2, and reads earlier messages in the thread for follow-ups.
+Tag @AI spend in #ai-spend, or message it directly. Slack sends the event to `POST /slack/events` on the Worker's workers.dev address (the only public route; requests without a valid Slack signature get a 401). Only members of #ai-spend get answers. The bot answers with OpenAI's gpt-6.2-sol, from the latest summary in R2, and reads earlier messages in the thread for follow-ups.
 
 ## Deploying
 

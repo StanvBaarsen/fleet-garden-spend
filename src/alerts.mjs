@@ -113,16 +113,24 @@ export function decide({ body, accounts, state = {}, env = {}, now = new Date() 
     }
 
     if (or) {
-      const orDay = or.days?.find(d => d.date === yesterday);
+      // OpenRouter's dates can carry a time ("2026-12-01 00:00:00").
+      const orDays = (or.days ?? []).map(d => ({ ...d, date: String(d.date).slice(0, 10) }));
+      const orDay = orDays.find(d => d.date === yesterday);
       const fromSamples = next.orPrevDayStart?.date === yesterday && next.orDayStart?.date === today ? next.orDayStart.used - next.orPrevDayStart.used
         : state.orPrevDayStart?.date === yesterday && state.orDayStart?.date === today ? state.orDayStart.used - state.orPrevDayStart.used : null;
       const used = orDay?.total ?? fromSamples;
-      const recent = (or.days ?? []).filter(d => week.includes(d.date));
+      const recent = orDays.filter(d => week.includes(d.date));
       const avg = recent.length ? recent.reduce((a, d) => a + d.total, 0) / recent.length : null;
+      const top5 = days => {
+        const m = new Map();
+        for (const d of days) for (const [k, v] of Object.entries(d.byModel)) m.set(k, (m.get(k) ?? 0) + v);
+        return [...m].filter(([, v]) => v >= 1).sort((a, b) => b[1] - a[1]).slice(0, 5).map(([k, v]) => `• ${k.replace(/^[^/]+\//, '')}: ${usd(v)}`);
+      };
       if (used != null) {
-        const top = orDay ? Object.entries(orDay.byModel).filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([m, v]) => `${m.replace(/^[^/]+\//, '')} ${usd(v)}`) : [];
-        lines.push(`*OpenRouter usage: ${usd(used)}*${avg != null ? ` (7-day average ${usd(avg)} a day)` : ''}${top.length ? `\n• Mostly ${top.join(', ')}` : ''}${or.balance != null ? `\n• Credit left: ${usd(or.balance)}` : ''}`);
-      } else if (or.balance != null) lines.push(`*OpenRouter credit left: ${usd(or.balance)}* (yesterday's usage is not in yet)`);
+        lines.push(`*OpenRouter usage: ${usd(used)}*${avg != null ? ` (7-day average ${usd(avg)} a day)` : ''}`, ...(orDay ? top5([orDay]) : []));
+      } else if (recent.length) {
+        lines.push(`*OpenRouter usage, last ${recent.length} days: ${usd(recent.reduce((a, d) => a + d.total, 0))}* (${usd(avg)} a day)`, ...top5(recent));
+      }
     }
 
     const month = data.categories.filter(c => c.total > 0).map(c => `${c.name} ${usd(c.total)}${c.projected != null && data.month?.elapsedDays >= 7 ? ` (on track for ${usd(c.projected)})` : ''}`);

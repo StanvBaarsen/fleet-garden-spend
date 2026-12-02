@@ -15,5 +15,5 @@
   // Secrets: REVOLUT_EXPENSES_KEY, OPENROUTER_MANAGEMENT_KEY (read-only), optionally
   // SPEND_BUDGETS (JSON of monthly USD budgets by category id), SLACK_WEBHOOK_URL (#ai-spend)
   // REVOLUT_ACCOUNTS_KEY (reads account balances), and for the chat bot SLACK_BOT_TOKEN,
-  // SLACK_SIGNING_SECRET and OPENROUTER_CHAT_KEY (an OpenRouter inference key). Alert settings: see src/alerts.mjs.
+  // SLACK_SIGNING_SECRET and OPENAI_API_KEY. Alert settings: see src/alerts.mjs.
 }

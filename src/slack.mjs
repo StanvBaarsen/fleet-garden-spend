@@ -2,8 +2,7 @@
 // Slack sends events to POST /slack/events; every request must carry a valid Slack signature
 // (SLACK_SIGNING_SECRET), anything else gets a 401. Only members of the #ai-spend channel
 // (SLACK_CHANNEL_ID) get answers, and only in that channel or in a DM, because the answers
-// carry the company's AI spend. Claude Sonnet, called through OpenRouter (OPENROUTER_CHAT_KEY, an inference key), answers
-// from the latest summary in R2.
+// carry the company's AI spend. OpenAI's gpt-6.2-sol (OPENAI_API_KEY) answers from the latest summary in R2.
 const SLACK = 'https://slack.com/api';
 const enc = new TextEncoder();
 
@@ -63,27 +62,27 @@ The data has two independent sources:
 - openrouterUsage: what OpenRouter says was actually used, by API key, model and day (last 30 completed UTC days), plus credit balance.
 Compute (GPUs) is bought on contracts, not cards, so it is not here; say so if asked.
 
-Answer in Slack mrkdwn (*bold*, bullet lists with •), briefly: lead with the number, then a line or two of explanation. Use dollar amounts rounded to whole dollars. Never invent figures: if the data cannot answer the question, say what is missing. If revolutStatus or openrouterStatus is not "ok", mention that those figures may be stale. Do not use em dashes.`;
+Answer in Slack mrkdwn (*bold*, bullet lists with •), briefly: lead with the number, then a line or two of explanation. Use dollar amounts rounded to whole dollars. Never invent figures: if the data cannot answer the question, say what is missing. If revolutStatus or openrouterStatus is not "ok", mention that those figures may be stale. Do not use em dashes or ' · ' separators.`;
 
-export const MODEL = 'anthropic/claude-sonnet-5.5';
+export const MODEL = 'gpt-6.2-sol';
 
 export async function answer(env, question, history, latest, fetchImpl = fetch) {
-  const response = await fetchImpl('https://openrouter.ai/api/v1/chat/completions', {
+  const response = await fetchImpl('https://api.openai.com/v1/chat/completions', {
     method: 'POST',
-    headers: { authorization: `Bearer ${env.OPENROUTER_CHAT_KEY}`, 'content-type': 'application/json' },
+    headers: { authorization: `Bearer ${env.OPENAI_API_KEY}`, 'content-type': 'application/json' },
     body: JSON.stringify({
       model: MODEL,
-      max_tokens: 4000,
+      max_completion_tokens: 4000,
       messages: [
-        // The data block is the same for 10 minutes, so it is marked for prompt caching.
-        { role: 'system', content: [{ type: 'text', text: SYSTEM }, { type: 'text', text: `<data>\n${context(latest)}\n</data>`, cache_control: { type: 'ephemeral' } }] },
+        // System prompt first, then the data: OpenAI caches the shared prefix automatically.
+        { role: 'system', content: `${SYSTEM}\n\n<data>\n${context(latest)}\n</data>` },
         ...history, { role: 'user', content: question },
       ],
     }),
     signal: AbortSignal.timeout(90000),
   });
   const json = await response.json().catch(() => null);
-  if (!response.ok || !json?.choices) throw new Error(`OpenRouter returned ${response.status}${json?.error?.message ? `: ${json.error.message}` : ''}`);
+  if (!response.ok || !json?.choices) throw new Error(`OpenAI returned ${response.status}${json?.error?.message ? `: ${json.error.message}` : ''}`);
   const choice = json.choices[0];
   if (choice?.finish_reason === 'refusal' || choice?.native_finish_reason === 'refusal') return "I can't answer that one.";
   return String(choice?.message?.content ?? '').trim() || "I couldn't produce an answer; try asking again.";
