@@ -35,13 +35,11 @@ test('non-members are turned away; mentions outside the channel are ignored', as
   assert.equal(posts.length, 1);
 });
 
-test('plain replies in a thread the bot is in get answered; other threads are left alone', async () => {
+test('every message in #ai-spend gets an answer in its thread; tagged ones only once', async () => {
   const posts = [], asked = [];
   const fakeFetch = async (url, init) => {
     const p = Object.fromEntries(new URLSearchParams(String(init.body)));
-    if (url.endsWith('conversations.replies')) return { json: async () => ({ ok: true, messages: p.ts === 'T1'
-      ? [{ ts: 'T1', user: 'U1', text: '<@BOT> november?' }, { ts: 'T2', bot_id: 'B', user: 'BOT', text: '$395,740' }, { ts: 'T3', user: 'U1', text: 'nov 1 too?' }]
-      : [{ ts: 'T9', user: 'U1', text: 'unrelated' }, { ts: 'T10', user: 'U1', text: 'reply' }] }) };
+    if (url.endsWith('conversations.replies')) return { json: async () => ({ ok: true, messages: [{ ts: 'T1', user: 'U1', text: '<@BOT> november?' }, { ts: 'T2', bot_id: 'B', user: 'BOT', text: '$395,740' }, { ts: 'T3', user: 'U1', text: 'nov 1 too?' }] }) };
     if (url.endsWith('chat.postMessage')) { posts.push(p); return { json: async () => ({ ok: true }) }; }
     if (url.includes('openai.com')) { asked.push(JSON.parse(init.body)); return { ok: true, json: async () => ({ output: [{ type: 'message', content: [{ type: 'output_text', text: 'Yes: $318,592' }] }] }) }; }
     throw new Error(url);
@@ -49,10 +47,11 @@ test('plain replies in a thread the bot is in get answered; other threads are le
   const env = { SLACK_SIGNING_SECRET: secret, SLACK_CHANNEL_ID: 'C1', SLACK_BOT_TOKEN: 't', OPENAI_API_KEY: 'k', SPEND_BUCKET: { get: async () => null } };
   const run = async event => { const jobs = []; await handleSlack(signed(JSON.stringify({ type: 'event_callback', authorizations: [{ user_id: 'BOT' }], event })), env, { waitUntil: p => jobs.push(p) }, fakeFetch); await Promise.all(jobs); };
   await run({ type: 'message', channel: 'C1', channel_type: 'group', user: 'U1', text: 'nov 1 too?', ts: 'T3', thread_ts: 'T1' });
-  assert.equal(posts.length, 1);
-  assert.equal(posts[0].thread_ts, 'T1');
+  assert.equal(posts.at(-1).thread_ts, 'T1');
   assert.deepEqual(asked[0].input.slice(1).map(m => m.role), ['user', 'assistant', 'user']);
-  await run({ type: 'message', channel: 'C1', channel_type: 'group', user: 'U1', text: 'reply', ts: 'T10', thread_ts: 'T9' });
+  await run({ type: 'message', channel: 'C1', channel_type: 'group', user: 'U1', text: 'spend today?', ts: 'T20' });
+  assert.equal(posts.at(-1).thread_ts, 'T20');
   await run({ type: 'message', channel: 'C1', channel_type: 'group', user: 'U1', text: '<@BOT> hi', ts: 'T4', thread_ts: 'T1' });
-  assert.equal(posts.length, 1);
+  await run({ type: 'message', channel: 'C1', channel_type: 'group', subtype: 'channel_join', user: 'U1', text: 'joined', ts: 'T5' });
+  assert.equal(posts.length, 2);
 });

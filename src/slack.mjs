@@ -132,14 +132,16 @@ export async function handleEvent(env, event, fetchImpl = fetch, botUserId = nul
   if (event.bot_id || event.subtype) return;
   const isDm = event.channel_type === 'im';
   const inChannel = event.channel === env.SLACK_CHANNEL_ID;
-  // A plain reply in a thread in #ai-spend: answer only if the bot is already in that thread.
-  // Replies that tag the bot arrive as app_mention as well, so they are left to that event.
-  const threadReply = inChannel && event.type === 'message' && event.thread_ts && !(botUserId && String(event.text).includes(`<@${botUserId}>`));
-  if (!(isDm && event.type === 'message') && !(event.type === 'app_mention' && inChannel) && !threadReply) return;
+  // Every message in #ai-spend gets an answer, in its thread. Messages that tag the bot also
+  // arrive as app_mention, so the plain message event leaves those to that one.
+  const channelMessage = inChannel && event.type === 'message' && !(botUserId && String(event.text).includes(`<@${botUserId}>`));
+  if (!(isDm && event.type === 'message') && !(event.type === 'app_mention' && inChannel) && !channelMessage) return;
   const thread = event.thread_ts ?? event.ts;
   const reply = text => slack(env, 'chat.postMessage', { channel: event.channel, thread_ts: isDm && !event.thread_ts ? undefined : thread, text }, fetchImpl);
 
-  if (!threadReply && !(await channelMembers(env, fetchImpl)).has(event.user)) {
+  // Only members can post in the private channel, so only mentions need the membership check
+  // (DMs come from anyone in the workspace).
+  if (!channelMessage && !(await channelMembers(env, fetchImpl)).has(event.user)) {
     await reply('Only members of #ai-spend can ask me about spend. Ask someone in the channel to add you.');
     return;
   }
@@ -147,7 +149,6 @@ export async function handleEvent(env, event, fetchImpl = fetch, botUserId = nul
   let history = [];
   if (event.thread_ts) {
     const replies = await slack(env, 'conversations.replies', { channel: event.channel, ts: event.thread_ts, limit: 30 }, fetchImpl);
-    if (threadReply && !replies.messages.some(m => m.bot_id && m.ts !== event.thread_ts && (!botUserId || m.user === botUserId))) return;
     history = replies.messages.filter(m => m.ts !== event.ts && m.text)
       .map(m => ({ role: m.bot_id ? 'assistant' : 'user', content: clean(m.text) }));
     while (history.length && history[0].role !== 'user') history.shift();
