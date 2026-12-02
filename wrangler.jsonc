@@ -8,7 +8,7 @@
   "workers_dev": true,
   "preview_urls": false,
   "triggers": { "crons": ["*/10 * * * *"] },
-  "vars": { "HISTORY_FROM": "2026-09-01", "SLACK_CHANNEL_ID": "C0CNPQ472UE", "BALANCE_ACCOUNT": "Tech/Software Expenditure", "LOW_BALANCE": "25000" },
+  "vars": { "HISTORY_FROM": "2026-09-01", "SLACK_CHANNEL_ID": "C0CNPQ472UE", "BALANCE_ACCOUNT": "Tech/Software Expenditure", "LOW_BALANCE": "60000" },
   // Private bucket; Fleet Garden reads it with a read-only token scoped to this bucket.
   "r2_buckets": [{ "binding": "SPEND_BUCKET", "bucket_name": "fleet-garden-spend" }],
   "observability": { "enabled": true }
