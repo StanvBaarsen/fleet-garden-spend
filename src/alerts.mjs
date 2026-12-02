@@ -104,7 +104,7 @@ export function decide({ body, accounts, state = {}, env = {}, now = new Date() 
     const account = accounts;
     const low = num(env.LOW_BALANCE, null);
     if (low != null && account.balance < low) {
-      out.push(`:rotating_light: *${account.name} is low: ${money(account.balance, account.currency)}* (alert below ${money(low, account.currency)}). Top it up; this repeats every 10 minutes until then.`);
+      out.push(`:rotating_light: *${account.name} is low: ${money(account.balance, account.currency)}* (alert below ${money(low, account.currency)}). Top it up in <https://business.revolut.com|Revolut Business> (Move money between your accounts); this repeats every 10 minutes until then.`);
     }
   }
 
