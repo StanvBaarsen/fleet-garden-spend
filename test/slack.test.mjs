@@ -34,3 +34,25 @@ test('non-members are turned away; mentions outside the channel are ignored', as
   await run({ type: 'message', channel_type: 'im', bot_id: 'B', text: 'hi', ts: '3' });
   assert.equal(posts.length, 1);
 });
+
+test('plain replies in a thread the bot is in get answered; other threads are left alone', async () => {
+  const posts = [], asked = [];
+  const fakeFetch = async (url, init) => {
+    const p = Object.fromEntries(new URLSearchParams(String(init.body)));
+    if (url.endsWith('conversations.replies')) return { json: async () => ({ ok: true, messages: p.ts === 'T1'
+      ? [{ ts: 'T1', user: 'U1', text: '<@BOT> november?' }, { ts: 'T2', bot_id: 'B', user: 'BOT', text: '$395,740' }, { ts: 'T3', user: 'U1', text: 'nov 1 too?' }]
+      : [{ ts: 'T9', user: 'U1', text: 'unrelated' }, { ts: 'T10', user: 'U1', text: 'reply' }] }) };
+    if (url.endsWith('chat.postMessage')) { posts.push(p); return { json: async () => ({ ok: true }) }; }
+    if (url.includes('openai.com')) { asked.push(JSON.parse(init.body)); return { ok: true, json: async () => ({ choices: [{ message: { content: 'Yes: $318,592' } }] }) }; }
+    throw new Error(url);
+  };
+  const env = { SLACK_SIGNING_SECRET: secret, SLACK_CHANNEL_ID: 'C1', SLACK_BOT_TOKEN: 't', OPENAI_API_KEY: 'k', SPEND_BUCKET: { get: async () => null } };
+  const run = async event => { const jobs = []; await handleSlack(signed(JSON.stringify({ type: 'event_callback', authorizations: [{ user_id: 'BOT' }], event })), env, { waitUntil: p => jobs.push(p) }, fakeFetch); await Promise.all(jobs); };
+  await run({ type: 'message', channel: 'C1', channel_type: 'group', user: 'U1', text: 'nov 1 too?', ts: 'T3', thread_ts: 'T1' });
+  assert.equal(posts.length, 1);
+  assert.equal(posts[0].thread_ts, 'T1');
+  assert.deepEqual(asked[0].messages.slice(1).map(m => m.role), ['user', 'assistant', 'user']);
+  await run({ type: 'message', channel: 'C1', channel_type: 'group', user: 'U1', text: 'reply', ts: 'T10', thread_ts: 'T9' });
+  await run({ type: 'message', channel: 'C1', channel_type: 'group', user: 'U1', text: '<@BOT> hi', ts: 'T4', thread_ts: 'T1' });
+  assert.equal(posts.length, 1);
+});
