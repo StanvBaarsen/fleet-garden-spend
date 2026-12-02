@@ -69,7 +69,7 @@ Answer in Slack mrkdwn (*bold*, bullet lists with •), briefly: lead with the n
 
 You can also change the #ai-spend alert settings with the set_alert_setting tool when someone asks. The current settings and what each means are in <settings>. Work out which setting the request means; if it is ambiguous, ask instead of guessing. After a change, say plainly what changed (old value, new value) and what the alert will now do. Only change settings when asked to.
 
-You can delete your own messages (alerts and earlier answers) with the delete_message tool when someone asks you to remove, delete or unsend one. The messages you may delete are listed in <your_messages>, newest last; pick the one the person means (in a thread, "this" or "that" usually means the thread's first message). If it is unclear which one, ask instead of guessing. Never delete anything unasked. After deleting, reply with one short line saying which message you deleted.`;
+You can delete your own messages (alerts and earlier answers) with the delete_message tool when someone asks you to remove, delete or unsend one. The messages you may delete are listed in <your_messages>, newest last; pick the one the person means (in a thread, "this" or "that" usually means the thread's first message). If it is unclear which one, ask instead of guessing. Never delete anything unasked. When every deletion you were asked for worked, your reply is not posted (the message vanishing is the confirmation), so just end with a short note. If one failed or you need to ask which message, say so and that reply is posted.`;
 
 export const MODEL = 'gpt-6.2-sol';
 
@@ -106,7 +106,9 @@ async function respond(env, input, fetchImpl) {
 
 // deletable: the bot's own messages the person may ask it to delete ({ ts, text }), and
 // remove(ts), which deletes one in Slack.
-export async function answer(env, question, history, latest, fetchImpl = fetch, orHistory = null, who = 'someone', deletable = [], remove = null) {
+// stats.deleted / stats.failedDeletes are filled in so the caller can stay quiet after a clean delete.
+export async function answer(env, question, history, latest, fetchImpl = fetch, orHistory = null, who = 'someone', deletable = [], remove = null, stats = {}) {
+  stats.deleted = 0; stats.failedDeletes = 0;
   const settings = await loadSettings(env);
   const described = Object.fromEntries(Object.entries(SETTINGS).map(([k, v]) => [k, { value: settings[k], means: v.about, allowed: `${v.min} to ${v.max}` }]));
   const input = [
@@ -131,12 +133,16 @@ export async function answer(env, question, history, latest, fetchImpl = fetch, 
           if (!remove || !deletable.some(m => m.ts === args.ts)) throw new Error('that is not one of your messages listed in <your_messages>');
           await remove(args.ts);
           console.log(`message ${args.ts} deleted at the request of ${who}`);
+          stats.deleted++;
           result = { ok: true, deleted: args.ts };
         } else {
           result = { ok: true, ...(await setSetting(env, args.setting, args.value, who)) };
           console.log(`setting changed by ${who}: ${result.setting} ${result.from} -> ${result.to}`);
         }
-      } catch (error) { result = { ok: false, error: error.message }; }
+      } catch (error) {
+        if (call.name === 'delete_message') stats.failedDeletes++;
+        result = { ok: false, error: error.message };
+      }
       input.push({ type: 'function_call_output', call_id: call.call_id, output: JSON.stringify(result) });
     }
   }
@@ -183,8 +189,11 @@ export async function handleEvent(env, event, fetchImpl = fetch, botUserId = nul
     .sort((a, b) => Number(a.ts) - Number(b.ts));
   const remove = ts => slack(env, 'chat.delete', { channel: event.channel, ts }, fetchImpl);
   let text;
-  try { text = await answer(env, clean(event.text) || 'Give me a short overview of AI spend.', history, latest, fetchImpl, orHistory, `<@${event.user}>`, deletable, remove); }
+  const stats = {};
+  try { text = await answer(env, clean(event.text) || 'Give me a short overview of AI spend.', history, latest, fetchImpl, orHistory, `<@${event.user}>`, deletable, remove, stats); }
   catch (error) { console.error(`model call failed: ${error.message}`); text = `Something went wrong answering that (${String(error.message).slice(0, 120)}).`; }
+  // A clean delete posts nothing: a confirmation would just be one more message to delete.
+  if (stats.deleted > 0 && stats.failedDeletes === 0) return;
   await reply(text);
 }
 

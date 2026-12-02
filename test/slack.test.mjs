@@ -85,5 +85,28 @@ test('the bot deletes its own message when asked, and only its own', async () =>
   await handleSlack(signed(JSON.stringify({ type: 'event_callback', authorizations: [{ user_id: 'BOT' }], event: { type: 'message', channel: 'C1', channel_type: 'group', user: 'U1', text: 'delete this', ts: '100.5', thread_ts: '100.1' } })), env, { waitUntil: p => jobs.push(p) }, fakeFetch);
   await Promise.all(jobs);
   assert.deepEqual(deleted, ['100.1']);
+  // One attempt was refused, so the reply is posted; a clean delete would post nothing.
   assert.equal(posts.at(-1).text, 'Deleted the spike alert.');
+});
+
+test('a clean delete posts no reply', async () => {
+  const deleted = [], posts = [];
+  let round = 0;
+  const fakeFetch = async (url, init) => {
+    const p = Object.fromEntries(new URLSearchParams(String(init.body)));
+    if (url.endsWith('auth.test')) return { json: async () => ({ ok: true, bot_id: 'B' }) };
+    if (url.endsWith('conversations.history')) return { json: async () => ({ ok: true, messages: [{ ts: '100.1', bot_id: 'B', text: 'Spike alert' }] }) };
+    if (url.endsWith('chat.delete')) { deleted.push(p.ts); return { json: async () => ({ ok: true }) }; }
+    if (url.endsWith('chat.postMessage')) { posts.push(p); return { json: async () => ({ ok: true }) }; }
+    if (url.includes('openai.com')) return { ok: true, json: async () => ({ output: round++ === 0
+      ? [{ type: 'function_call', name: 'delete_message', call_id: 'c1', arguments: '{"ts":"100.1"}' }]
+      : [{ type: 'message', content: [{ type: 'output_text', text: 'Deleted.' }] }] }) };
+    throw new Error(url);
+  };
+  const env = { SLACK_SIGNING_SECRET: secret, SLACK_CHANNEL_ID: 'C1', SLACK_BOT_TOKEN: 't', OPENAI_API_KEY: 'k', SPEND_BUCKET: { get: async () => null } };
+  const jobs = [];
+  await handleSlack(signed(JSON.stringify({ type: 'event_callback', authorizations: [{ user_id: 'BOT' }], event: { type: 'message', channel: 'C1', channel_type: 'group', user: 'U1', text: 'delete the spike alert', ts: '100.9' } })), env, { waitUntil: p => jobs.push(p) }, fakeFetch);
+  await Promise.all(jobs);
+  assert.deepEqual(deleted, ['100.1']);
+  assert.equal(posts.length, 0);
 });
