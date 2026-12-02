@@ -94,7 +94,7 @@ export function decide({ body, accounts, state = {}, env = {}, now = new Date() 
   if (data && now.getUTCHours() >= num(env.DAILY_SUMMARY_HOUR, 8) && state.summaryDate !== today) {
     const yesterday = new Date(t - 24 * HOUR).toISOString().slice(0, 10);
     const y = data.days.find(d => d.date === yesterday)?.byCategory ?? {};
-    const lines = data.categories.map(c => `• ${c.name}: ${usd(y[c.id] ?? 0)} yesterday, ${usd(c.total)} this month${c.projected != null ? ` (on track for ${usd(c.projected)})` : ''}`);
+    const lines = data.categories.map(c => `• ${c.name}: ${usd(y[c.id] ?? 0)} yesterday, ${usd(c.total)} this month${c.projected != null && data.month?.elapsedDays >= 7 ? ` (on track for ${usd(c.projected)})` : ''}`);
     const orDay = or?.days?.find(d => d.date === yesterday);
     if (orDay) {
       const top = Object.entries(orDay.byModel).filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([m, v]) => `${m.replace(/^[^/]+\//, '')} ${usd(v)}`);
