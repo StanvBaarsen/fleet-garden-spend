@@ -12,6 +12,8 @@
 //   until it is topped up. Needs REVOLUT_ACCOUNTS_KEY (reads balances) and, since that key has
 //   signing keys, REVOLUT_ACCOUNTS_SIGNING_KEY (the Ed25519 private key, PEM).
 
+import { loadSettings } from './settings.mjs';
+
 const REVOLUT = 'https://b2b.revolut.com/api/1.0';
 const HOUR = 3600000;
 const num = (v, d) => (v === undefined || v === '' || !Number.isFinite(Number(v)) ? d : Number(v));
@@ -166,7 +168,8 @@ export async function alert(env, body, now = new Date(), fetchImpl = fetch) {
     try { accounts = await fetchAccount({ key: env.REVOLUT_ACCOUNTS_KEY, signingKey: env.REVOLUT_ACCOUNTS_SIGNING_KEY, name: env.BALANCE_ACCOUNT, fetch: fetchImpl }); }
     catch (error) { accounts = new Error(error.upstream === 401 || error.upstream === 403 ? 'Revolut refused the accounts key' : error.message); }
   }
-  const { messages, state: next } = decide({ body, accounts, state, env, now });
+  // Settings changed from Slack (src/settings.mjs) override the Worker variables.
+  const { messages, state: next } = decide({ body, accounts, state, env: { ...env, ...(await loadSettings(env)) }, now });
   const sent = [];
   for (const text of messages) {
     try { await postSlack(env.SLACK_WEBHOOK_URL, text, fetchImpl); sent.push(text); }

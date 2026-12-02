@@ -33,7 +33,7 @@ Fleet Garden reads that bucket with a read-only token scoped to it.
 
 ## Asking the bot
 
-Tag @AI spend in #ai-spend, or message it directly. Slack sends the event to `POST /slack/events` on the Worker's workers.dev address (the only public route; requests without a valid Slack signature get a 401). Only members of #ai-spend get answers. The bot answers with OpenAI's gpt-6.2-sol, from the latest summary in R2, and reads earlier messages in the thread for follow-ups.
+Tag @AI spend in #ai-spend, or message it directly. Slack sends the event to `POST /slack/events` on the Worker's workers.dev address (the only public route; requests without a valid Slack signature get a 401). Only members of #ai-spend get answers. The bot answers with OpenAI's gpt-6.2-sol, from the latest summary in R2, and reads earlier messages in the thread for follow-ups. It can also change the alert settings when asked ("raise the OpenRouter hourly alert to $2,500"): those live in R2 (`alerts/settings.json`, overriding the Worker variables), and every change is logged with who asked in `alerts/settings-log.json`. The allowed settings and ranges are in `src/settings.mjs`.
 
 ## Deploying
 

@@ -3,6 +3,8 @@
 // (SLACK_SIGNING_SECRET), anything else gets a 401. Only members of the #ai-spend channel
 // (SLACK_CHANNEL_ID) get answers, and only in that channel or in a DM, because the answers
 // carry the company's AI spend. OpenAI's gpt-6.2-sol (OPENAI_API_KEY) answers from the latest summary in R2.
+import { SETTINGS, loadSettings, setSetting } from './settings.mjs';
+
 const SLACK = 'https://slack.com/api';
 const enc = new TextEncoder();
 
@@ -63,30 +65,65 @@ The data has two independent sources:
 - openrouterUsage: what OpenRouter says was actually used, by API key, model and day (every day kept since 31 October 2026; each day splits out the models that were top at the time, the rest is "other"), plus credit balance. It covers only the OpenRouter account the Worker's key can see; card top-ups may also fund other OpenRouter accounts, so top-ups and usage need not match.
 Compute (GPUs) is bought on contracts, not cards, so it is not here; say so if asked.
 
-Answer in Slack mrkdwn (*bold*, bullet lists with •), briefly: lead with the number, then a line or two of explanation. Use dollar amounts rounded to whole dollars. Never invent figures: if the data cannot answer the question, say what is missing. If revolutStatus or openrouterStatus is not "ok", mention that those figures may be stale. Do not use em dashes or ' · ' separators.`;
+Answer in Slack mrkdwn (*bold*, bullet lists with •), briefly: lead with the number, then a line or two of explanation. Use dollar amounts rounded to whole dollars. Never invent figures: if the data cannot answer the question, say what is missing. If revolutStatus or openrouterStatus is not "ok", mention that those figures may be stale. Do not use em dashes or ' · ' separators.
+
+You can also change the #ai-spend alert settings with the set_alert_setting tool when someone asks. The current settings and what each means are in <settings>. Work out which setting the request means; if it is ambiguous, ask instead of guessing. After a change, say plainly what changed (old value, new value) and what the alert will now do. Only change settings when asked to.`;
 
 export const MODEL = 'gpt-6.2-sol';
 
-export async function answer(env, question, history, latest, fetchImpl = fetch, orHistory = null) {
-  const response = await fetchImpl('https://api.openai.com/v1/chat/completions', {
+// OpenAI's Responses API: chat completions refuses function tools on this model.
+const TOOLS = [{
+  type: 'function',
+  name: 'set_alert_setting',
+  description: 'Change one #ai-spend alert setting. Use only when the person asks for a change.',
+  strict: true,
+  parameters: {
+    type: 'object',
+    properties: { setting: { type: 'string', enum: Object.keys(SETTINGS) }, value: { type: 'number' } },
+    required: ['setting', 'value'], additionalProperties: false,
+  },
+}];
+
+async function respond(env, input, fetchImpl) {
+  const response = await fetchImpl('https://api.openai.com/v1/responses', {
     method: 'POST',
     headers: { authorization: `Bearer ${env.OPENAI_API_KEY}`, 'content-type': 'application/json' },
-    body: JSON.stringify({
-      model: MODEL,
-      max_completion_tokens: 4000,
-      messages: [
-        // System prompt first, then the data: OpenAI caches the shared prefix automatically.
-        { role: 'system', content: `${SYSTEM}\n\n<data>\n${context(latest, orHistory)}\n</data>` },
-        ...history, { role: 'user', content: question },
-      ],
-    }),
+    body: JSON.stringify({ model: MODEL, max_output_tokens: 4000, reasoning: { effort: 'low' }, tools: TOOLS, input, store: false }),
     signal: AbortSignal.timeout(90000),
   });
   const json = await response.json().catch(() => null);
-  if (!response.ok || !json?.choices) throw new Error(`OpenAI returned ${response.status}${json?.error?.message ? `: ${json.error.message}` : ''}`);
-  const choice = json.choices[0];
-  if (choice?.finish_reason === 'refusal' || choice?.native_finish_reason === 'refusal') return "I can't answer that one.";
-  return String(choice?.message?.content ?? '').trim() || "I couldn't produce an answer; try asking again.";
+  if (!response.ok || !Array.isArray(json?.output)) throw new Error(`OpenAI returned ${response.status}${json?.error?.message ? `: ${json.error.message}` : ''}`);
+  return json.output;
+}
+
+export async function answer(env, question, history, latest, fetchImpl = fetch, orHistory = null, who = 'someone') {
+  const settings = await loadSettings(env);
+  const described = Object.fromEntries(Object.entries(SETTINGS).map(([k, v]) => [k, { value: settings[k], means: v.about, allowed: `${v.min} to ${v.max}` }]));
+  const input = [
+    // Instructions first, then the data: OpenAI caches the shared prefix automatically.
+    { role: 'system', content: `${SYSTEM}\n\n<data>\n${context(latest, orHistory)}\n</data>\n\n<settings>\n${JSON.stringify(described)}\n</settings>` },
+    ...history, { role: 'user', content: question },
+  ];
+  for (let round = 0; round < 4; round++) {
+    const output = await respond(env, input, fetchImpl);
+    const calls = output.filter(o => o.type === 'function_call');
+    if (!calls.length) {
+      const text = output.filter(o => o.type === 'message').flatMap(o => o.content ?? []).filter(c => c.type === 'output_text').map(c => c.text).join('\n').trim();
+      if (!text && output.some(o => o.type === 'message' && o.content?.some(c => c.type === 'refusal'))) return "I can't answer that one.";
+      return text || "I couldn't produce an answer; try asking again.";
+    }
+    input.push(...output);
+    for (const call of calls) {
+      let result;
+      try {
+        const args = JSON.parse(call.arguments);
+        result = { ok: true, ...(await setSetting(env, args.setting, args.value, who)) };
+        console.log(`setting changed by ${who}: ${result.setting} ${result.from} -> ${result.to}`);
+      } catch (error) { result = { ok: false, error: error.message }; }
+      input.push({ type: 'function_call_output', call_id: call.call_id, output: JSON.stringify(result) });
+    }
+  }
+  return 'I could not finish that change; check the alert settings.';
 }
 
 const clean = text => String(text ?? '').replace(/<@[A-Z0-9]+>/g, '').trim();
@@ -120,7 +157,7 @@ export async function handleEvent(env, event, fetchImpl = fetch, botUserId = nul
   const latest = await env.SPEND_BUCKET.get('latest.json').then(o => o?.json()).catch(() => null);
   const orHistory = await env.SPEND_BUCKET.get('openrouter/days.json').then(o => o?.json()).catch(() => null);
   let text;
-  try { text = await answer(env, clean(event.text) || 'Give me a short overview of AI spend.', history, latest, fetchImpl, orHistory); }
+  try { text = await answer(env, clean(event.text) || 'Give me a short overview of AI spend.', history, latest, fetchImpl, orHistory, `<@${event.user}>`); }
   catch (error) { console.error(`model call failed: ${error.message}`); text = `Something went wrong answering that (${String(error.message).slice(0, 120)}).`; }
   await reply(text);
 }
