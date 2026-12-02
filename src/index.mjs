@@ -5,6 +5,7 @@
 // OpenRouter keys never leave this Worker.
 import { fetchExpenses, fetchRates, summarize } from './spend.mjs';
 import { fetchOpenRouter, summarizeOpenRouter } from './openrouter.mjs';
+import { alert } from './alerts.mjs';
 
 const startOfLastMonth = now => new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 1));
 // HISTORY_FROM (YYYY-MM-DD) extends the daily and monthly history further back than last month.
@@ -47,6 +48,8 @@ export async function publish(env, now = new Date(), fetchImpl = fetch) {
   console.log(body.status === 'ok'
     ? `written: ${body.data.categories.map(c => `${c.id} $${Math.round(c.total)}`).join(', ')}; openrouter ${body.openrouter?.status ?? 'off'}${body.openrouter?.error ? ` (${body.openrouter.error})` : ''}`
     : `revolut failed: ${body.error}`);
+  try { const sent = await alert(env, body, now, fetchImpl); if (sent.length) console.log(`slack: ${sent.length} sent`); }
+  catch (error) { console.error(`alerts failed: ${error.message}`); }
   return body.status;
 }
 

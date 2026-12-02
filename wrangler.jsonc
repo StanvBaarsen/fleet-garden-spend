@@ -12,5 +12,6 @@
   "r2_buckets": [{ "binding": "SPEND_BUCKET", "bucket_name": "fleet-garden-spend" }],
   "observability": { "enabled": true }
   // Secrets: REVOLUT_EXPENSES_KEY, OPENROUTER_MANAGEMENT_KEY (read-only), optionally
-  // SPEND_BUDGETS (JSON of monthly USD budgets by category id).
+  // SPEND_BUDGETS (JSON of monthly USD budgets by category id), SLACK_WEBHOOK_URL (#ai-spend)
+  // and REVOLUT_ACCOUNTS_KEY (reads account balances). Alert settings: see src/alerts.mjs.
 }
