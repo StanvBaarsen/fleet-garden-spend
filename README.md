@@ -23,11 +23,17 @@ Fleet Garden reads that bucket with a read-only token scoped to it.
 | `OPENROUTER_MANAGEMENT_KEY` | OpenRouter management key, read only, for the whole organisation |
 | `SLACK_WEBHOOK_URL` (optional) | Incoming webhook for the private #ai-spend channel; turns alerts on |
 | `REVOLUT_ACCOUNTS_KEY` (optional) | Revolut key that can read account balances, for the low-balance alert |
+| `SLACK_BOT_TOKEN`, `SLACK_SIGNING_SECRET` (optional) | The AI spend bot in Slack (app A0CNLFSLHC5) |
+| `OPENROUTER_CHAT_KEY` (optional) | OpenRouter inference key the bot uses to call Claude Sonnet 5.5 |
 | `SPEND_BUDGETS` (optional) | JSON of monthly USD budgets by category id, e.g. `{"openrouter":250000}` |
 
 ## Slack alerts
 
 `src/alerts.mjs` posts to #ai-spend after each run: a daily summary (first run after 08:00 UTC), any new AI card charge of $10,000 or more, an OpenRouter spend spike, low OpenRouter credit, and, every 10 minutes while it lasts, a low balance on the Revolut account named in `BALANCE_ACCOUNT` (threshold `LOW_BALANCE`, in that account's currency). Thresholds are Worker variables; the defaults are in the file.
+
+## Asking the bot
+
+Tag @AI spend in #ai-spend, or message it directly. Slack sends the event to `POST /slack/events` on the Worker's workers.dev address (the only public route; requests without a valid Slack signature get a 401). Only members of #ai-spend get answers. The bot answers with Claude Sonnet 5.5 through OpenRouter, from the latest summary in R2, and reads earlier messages in the thread for follow-ups.
 
 ## Deploying
 
