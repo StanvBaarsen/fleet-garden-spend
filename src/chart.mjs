@@ -58,6 +58,7 @@ export function validateChart(spec) {
     if (!Array.isArray(s.values) || s.values.length !== spec.labels.length) fail(`series "${s.name}" needs one value per label (${spec.labels.length})`);
     if (s.values.some(v => v != null && !Number.isFinite(v))) fail(`series "${s.name}" has a value that is not a number`);
   }
+  if (spec.estimated != null && (!Array.isArray(spec.estimated) || spec.estimated.some(l => !spec.labels.includes(l)))) fail('estimated must list labels from labels');
   if (spec.type === 'hbar' && spec.series.length !== 1) fail('hbar takes exactly one series');
   if (spec.type === 'stacked_bar' && spec.series.some(s => s.values.some(v => v < 0))) fail('stacked bars cannot have negative values');
 }
@@ -68,6 +69,9 @@ export function chartSvg(spec) {
   const H = spec.type === 'hbar' ? Math.max(300, Math.min(16, spec.labels.length) * 38 + 150) : 460;
   const unit = spec.unit ?? 'usd';
   const series = spec.series.map((s, i) => ({ ...s, color: colorFor(s.name, i) }));
+  // Projected or estimated points are drawn paler (bars) or dashed (lines) and labelled as such.
+  const est = new Set((spec.estimated ?? []).map(l => spec.labels.indexOf(l)));
+  const fade = i => est.has(i) ? ' fill-opacity="0.42"' : '';
   const out = [];
   const text = (x, y, s, { size = 13, fill = MUTED, anchor = 'start', bold = false } = {}) =>
     out.push(`<text x="${x.toFixed(1)}" y="${y.toFixed(1)}" font-family="${FONT}" font-size="${size}" font-weight="${bold ? 600 : 400}" fill="${fill}" text-anchor="${anchor}">${esc(s)}</text>`);
@@ -78,13 +82,17 @@ export function chartSvg(spec) {
   let top = 46 + (titleLines.length - 1) * 28 + 22;
 
   // Stacked bars get a one-row legend under the title; lines are labelled at their ends instead.
-  const showLegend = series.length > 1 && spec.type === 'stacked_bar';
+  const showLegend = (series.length > 1 && spec.type === 'stacked_bar') || (est.size > 0 && spec.type !== 'line');
   if (showLegend) {
     let x = 32; top += 8;
-    for (const s of series) {
+    for (const s of series.length > 1 && spec.type === 'stacked_bar' ? series : []) {
       out.push(`<rect x="${x}" y="${top - 9}" width="10" height="10" rx="2" fill="${s.color}"/>`);
       text(x + 16, top, s.name, { size: 13, fill: INK });
       x += 16 + textWidth(s.name, 13) + 22;
+    }
+    if (est.size) {
+      out.push(`<rect x="${x}" y="${top - 9}" width="10" height="10" rx="2" fill="${MUTED}" fill-opacity="0.42"/>`);
+      text(x + 16, top, 'Paler: estimated', { size: 13, fill: INK });
     }
     top += 6;
   }
@@ -104,7 +112,7 @@ export function chartSvg(spec) {
       const y = y0 + i * rowH, w = Math.max(0, (r.v / max) * (x1 - x0));
       const name = textWidth(r.l, 13.5) > labelW - 12 ? r.l.slice(0, Math.floor((labelW - 12) / 7.2)) + '…' : r.l;
       text(x0 - 12, y + barH / 2 + 4.5, name, { size: 13.5, fill: INK, anchor: 'end' });
-      out.push(`<rect x="${x0}" y="${y.toFixed(1)}" width="${w.toFixed(1)}" height="${barH.toFixed(1)}" rx="2" fill="${VENDOR[r.l.toLowerCase().replace(/[^a-z]/g, '')] ?? s.color}"/>`);
+      out.push(`<rect x="${x0}" y="${y.toFixed(1)}" width="${w.toFixed(1)}" height="${barH.toFixed(1)}" rx="2" fill="${VENDOR[r.l.toLowerCase().replace(/[^a-z]/g, '')] ?? s.color}"${fade(i)}/>`);
       text(x0 + w + 8, y + barH / 2 + 4.5, money(r.v, unit, false), { size: 13, fill: INK });
     });
   }
@@ -143,6 +151,8 @@ export function chartSvg(spec) {
         const pts = s.values.map((v, i) => v == null ? null : `${X(i).toFixed(1)},${Y(v).toFixed(1)}`);
         const runs = []; let cur = [];
         pts.forEach(p => { if (p) cur.push(p); else if (cur.length) { runs.push(cur); cur = []; } }); if (cur.length) runs.push(cur);
+        // Segments that end in an estimated point are dashed.
+        if (est.size) s.values.forEach((v, i) => { if (i && v != null && s.values[i - 1] != null && (est.has(i) || est.has(i - 1))) out.push(`<line x1="${X(i - 1).toFixed(1)}" y1="${Y(s.values[i - 1]).toFixed(1)}" x2="${X(i).toFixed(1)}" y2="${Y(v).toFixed(1)}" stroke="${PAPER}" stroke-width="3.4"/><line x1="${X(i - 1).toFixed(1)}" y1="${Y(s.values[i - 1]).toFixed(1)}" x2="${X(i).toFixed(1)}" y2="${Y(v).toFixed(1)}" stroke="${s.color}" stroke-width="2.4" stroke-dasharray="5 4" stroke-linecap="round"/>`); });
         for (const r of runs) out.push(r.length === 1 ? `<circle cx="${r[0].split(',')[0]}" cy="${r[0].split(',')[1]}" r="3" fill="${s.color}"/>` : `<polyline points="${r.join(' ')}" fill="none" stroke="${s.color}" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"/>`);
         const li = s.values.findLastIndex(v => v != null);
         if (li >= 0) { out.push(`<circle cx="${X(li).toFixed(1)}" cy="${Y(s.values[li]).toFixed(1)}" r="3.5" fill="${s.color}"/>`); ends.push({ s, y: Y(s.values[li]), v: s.values[li] }); }
@@ -168,11 +178,11 @@ export function chartSvg(spec) {
           const x = X(i) - (bw * groups) / 2 + (stacked ? 0 : k * bw);
           const [a, b] = stacked ? [base, base + v] : [0, v];
           const yt = Y(Math.max(a, b)), yb = Y(Math.min(a, b));
-          if (yb - yt > 0.4) out.push(`<rect x="${x.toFixed(1)}" y="${yt.toFixed(1)}" width="${(bw - (groups > 1 ? 2 : 0)).toFixed(1)}" height="${(yb - yt).toFixed(1)}" fill="${s.color}"${stacked ? '' : ' rx="2"'}/>`);
+          if (yb - yt > 0.4) out.push(`<rect x="${x.toFixed(1)}" y="${yt.toFixed(1)}" width="${(bw - (groups > 1 ? 2 : 0)).toFixed(1)}" height="${(yb - yt).toFixed(1)}" fill="${s.color}"${fade(i)}${stacked ? '' : ' rx="2"'}/>`);
           if (stacked) base += v;
         });
         // Totals on top when they fit.
-        if (n <= 14 && groups === 1) text(X(i), Y(totals[i]) - 7, money(totals[i], unit), { size: 12, fill: INK, anchor: 'middle' });
+        if (n <= 14 && groups === 1) text(X(i), Y(totals[i]) - 7, `${est.has(i) ? '~' : ''}${money(totals[i], unit)}`, { size: 12, fill: est.has(i) ? MUTED : INK, anchor: 'middle' });
       });
       if (!stacked && series.length > 1) {
         let x = 32; const y = top + 14;
@@ -198,9 +208,10 @@ export const CHART_TOOL = {
       labels: { type: 'array', items: { type: 'string' }, description: 'X axis labels (or item names for hbar), short: "3 Nov", "Mon 1", "Nov", "gpt-6.1-sol".' },
       series: { type: 'array', items: { type: 'object', properties: { name: { type: 'string' }, values: { type: 'array', items: { type: ['number', 'null'] } } }, required: ['name', 'values'], additionalProperties: false }, description: 'One entry per line or bar segment, one value per label (null where there is no data). Use the vendor names OpenRouter, OpenAI, Anthropic, Cursor so they get their usual colours.' },
       unit: { type: 'string', enum: ['usd', 'number', 'percent'] },
+      estimated: { type: ['array', 'null'], items: { type: 'string' }, description: 'Labels whose values are projected or extrapolated rather than measured (e.g. a partial week scaled to seven days). They are drawn paler (dashed for lines) and marked "estimated". Null when every value is measured.' },
       note: { type: ['string', 'null'], description: 'Small print at the bottom: the source and period, e.g. "Revolut card charges in USD, 3 Nov to 2 Dec". Null if not needed.' },
     },
-    required: ['type', 'title', 'labels', 'series', 'unit', 'note'],
+    required: ['type', 'title', 'labels', 'series', 'unit', 'estimated', 'note'],
     additionalProperties: false,
   },
 };

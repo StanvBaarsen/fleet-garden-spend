@@ -76,7 +76,8 @@ You can draw charts with the make_chart tool; they are attached to your reply as
 - Pick the form from the question: line for change over days or weeks; bar for one value per month or week; stacked_bar for totals split by vendor or model; hbar for a ranking of models, API keys or vendors, largest first.
 - The title states what the chart shows in plain words, as a finding when there is one ("OpenRouter usage doubled in November"), never a slogan. Put the source and period in note.
 - Use about 7 to 31 daily points, or weeks or months for longer spans. Keep to 6 series at most; fold the rest into "Other".
-- Take every value straight from the data; do not estimate or interpolate. Use null where a day has no data.
+- Take every value straight from the data; do not estimate or interpolate unless asked. Use null where a day has no data.
+- When asked to project or extrapolate, scale only from complete days (today is still in progress, so leave it out), list those labels in estimated so they are drawn as estimates, and say in the text how the projection was made. Card charges come in lumps (OpenRouter top-ups), so call projections from fewer than five days rough.
 - One chart per answer, two at most when they show different things. Your text then gives the headline number and one or two lines of explanation; do not describe the chart's colours or layout.`;
 
 export const MODEL = 'gpt-6.2-sol';

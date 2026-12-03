@@ -42,3 +42,11 @@ test('the bot collects charts the model draws, and posts them with the answer', 
   await postCharts({ SLACK_BOT_TOKEN: 't' }, 'C1', '9', '*$20* yesterday.', stats.charts, slackFetch, async () => new Uint8Array([1, 2, 3]));
   assert.equal(calls.length, 3);
 });
+
+test('estimated points are drawn paler and labelled', () => {
+  const s = { type: 'stacked_bar', title: 't', labels: ['a', 'b'], series: [{ name: 'OpenAI', values: [1, 2] }], unit: 'usd', estimated: ['b'], note: null };
+  const svg = chartSvg(s);
+  assert.match(svg, /fill-opacity="0.42"/); assert.match(svg, /Paler: estimated/); assert.match(svg, />~\$2</);
+  assert.match(chartSvg({ ...s, type: 'line', series: [{ name: 'x', values: [1, 2] }] }), /stroke-dasharray/);
+  assert.throws(() => validateChart({ ...s, estimated: ['zz'] }), /estimated must list labels/);
+});
