@@ -113,6 +113,10 @@ You can draw charts with the make_chart tool; they are attached to your reply as
 
 export const MODEL = 'gpt-6.2-sol';
 
+// Every message in #ai-spend reaches the bot, but not every one is for it.
+export const NO_REPLY = 'NO_REPLY';
+const QUIET = `The next message was posted in #ai-spend without tagging you. Decide from its content whether it is meant for you. Answer only when it asks you something or clearly expects something from you: a figure, a chart, an explanation of the spend data, an alert change, a deletion. Stay out when people are talking to each other, when it is addressed to someone else, or when it is a remark, an opinion, a reaction, thanks or an acknowledgement, even if it mentions spend. When you stay out, reply with exactly ${NO_REPLY} and nothing else. If unsure, stay out: people can always tag you.`;
+
 // OpenAI's Responses API: chat completions refuses function tools on this model.
 const TOOLS = [CHART_TOOL, {
   type: 'function',
@@ -149,13 +153,16 @@ async function respond(env, input, fetchImpl) {
 // stats.deleted / stats.failedDeletes are filled in so the caller can stay quiet after a clean delete;
 // stats.charts collects the charts the model drew (checked specs, rendered by the caller).
 export async function answer(env, question, history, latest, fetchImpl = fetch, orHistory = null, who = 'someone', deletable = [], remove = null, stats = {}) {
+  const optional = !!stats.optional, tagsSomeoneElse = !!stats.tagsSomeoneElse;
   stats.deleted = 0; stats.failedDeletes = 0; stats.charts = [];
   const settings = await loadSettings(env);
   const described = Object.fromEntries(Object.entries(SETTINGS).map(([k, v]) => [k, { value: settings[k], means: v.about, allowed: `${v.min} to ${v.max}` }]));
   const input = [
     // Instructions first, then the data: OpenAI caches the shared prefix automatically.
     { role: 'system', content: `${SYSTEM}\n\n<data>\n${context(latest, orHistory)}\n</data>\n\n<settings>\n${JSON.stringify(described)}\n</settings>\n\n<your_messages>\n${JSON.stringify(deletable.map(m => ({ ts: m.ts, posted: new Date(Number(m.ts) * 1000).toISOString(), text: String(m.text ?? '').slice(0, 300) })))}\n</your_messages>` },
-    ...history, { role: 'user', content: question },
+    ...history,
+    ...(optional ? [{ role: 'system', content: QUIET + (tagsSomeoneElse ? ' This message tags another person, which usually means it is meant for them.' : '') }] : []),
+    { role: 'user', content: question },
   ];
   for (let round = 0; round < 6; round++) {
     const output = await respond(env, input, fetchImpl);
@@ -203,6 +210,7 @@ export async function handleEvent(env, event, fetchImpl = fetch, botUserId = nul
   const inChannel = event.channel === env.SLACK_CHANNEL_ID;
   // Every message in #ai-spend gets an answer, in its thread. Messages that tag the bot also
   // arrive as app_mention, so the plain message event leaves those to that one.
+  const tagsSomeoneElse = [...String(event.text ?? '').matchAll(/<@([A-Z0-9]+)/g)].some(m => m[1] !== botUserId);
   const channelMessage = inChannel && event.type === 'message' && !(botUserId && String(event.text).includes(`<@${botUserId}>`));
   if (!(isDm && event.type === 'message') && !(event.type === 'app_mention' && inChannel) && !channelMessage) return;
   const thread = event.thread_ts ?? event.ts;
@@ -235,11 +243,13 @@ export async function handleEvent(env, event, fetchImpl = fetch, botUserId = nul
     .sort((a, b) => Number(a.ts) - Number(b.ts));
   const remove = ts => slack(env, 'chat.delete', { channel: event.channel, ts }, fetchImpl);
   let text;
-  const stats = {};
+  // Untagged channel messages may not be meant for the bot at all; the model decides (see QUIET).
+  const stats = { optional: channelMessage, tagsSomeoneElse };
   try { text = await answer(env, clean(event.text) || 'Give me a short overview of AI spend.', history, latest, fetchImpl, orHistory, `<@${event.user}>`, deletable, remove, stats); }
   catch (error) { console.error(`model call failed: ${error.message}`); text = `Something went wrong answering that (${String(error.message).slice(0, 120)}).`; }
   // A clean delete posts nothing: a confirmation would just be one more message to delete.
   if (stats.deleted > 0 && stats.failedDeletes === 0) return;
+  if (channelMessage && text.trim() === NO_REPLY) { console.log(`stayed out of message ${event.ts}`); return; }
   if (stats.charts?.length) {
     try { await postCharts(env, event.channel, isDm && !event.thread_ts ? undefined : thread, text, stats.charts, fetchImpl); return; }
     catch (error) { console.error(`chart upload failed: ${error.message}`); text += `\n\n_(I drew a chart but could not attach it: ${String(error.message).slice(0, 120)}.)_`; }

@@ -48,7 +48,8 @@ test('every message in #ai-spend gets an answer in its thread; tagged ones only 
   const run = async event => { const jobs = []; await handleSlack(signed(JSON.stringify({ type: 'event_callback', authorizations: [{ user_id: 'BOT' }], event })), env, { waitUntil: p => jobs.push(p) }, fakeFetch); await Promise.all(jobs); };
   await run({ type: 'message', channel: 'C1', channel_type: 'group', user: 'U1', text: 'nov 1 too?', ts: 'T3', thread_ts: 'T1' });
   assert.equal(posts.at(-1).thread_ts, 'T1');
-  assert.deepEqual(asked[0].input.slice(1).map(m => m.role), ['user', 'assistant', 'user']);
+  assert.deepEqual(asked[0].input.slice(1).map(m => m.role), ['user', 'assistant', 'system', 'user']);
+  assert.match(asked[0].input.at(-2).content, /NO_REPLY/);
   await run({ type: 'message', channel: 'C1', channel_type: 'group', user: 'U1', text: 'spend today?', ts: 'T20' });
   assert.equal(posts.at(-1).thread_ts, 'T20');
   await run({ type: 'message', channel: 'C1', channel_type: 'group', user: 'U1', text: '<@BOT> hi', ts: 'T4', thread_ts: 'T1' });
@@ -109,4 +110,22 @@ test('a clean delete posts no reply', async () => {
   await Promise.all(jobs);
   assert.deepEqual(deleted, ['100.1']);
   assert.equal(posts.length, 0);
+});
+
+test('the bot stays out of untagged messages not meant for it, but always answers tags', async () => {
+  const posts = [], asked = [];
+  const fakeFetch = async (url, init) => {
+    const p = Object.fromEntries(new URLSearchParams(String(init.body)));
+    if (url.endsWith('chat.postMessage')) { posts.push(p); return { json: async () => ({ ok: true }) }; }
+    if (url.includes('openai.com')) { const body = JSON.parse(init.body); asked.push(body); const quiet = body.input.some(m => m.role === 'system' && /NO_REPLY/.test(m.content)); return { ok: true, json: async () => ({ output: [{ type: 'message', content: [{ type: 'output_text', text: quiet ? 'NO_REPLY' : 'Here you go' }] }] }) }; }
+    return { json: async () => ({ ok: true, messages: [], members: ['U1'] }) };
+  };
+  const env = { SLACK_SIGNING_SECRET: secret, SLACK_CHANNEL_ID: 'C1', SLACK_BOT_TOKEN: 't', OPENAI_API_KEY: 'k', SPEND_BUCKET: { get: async () => null } };
+  const run = async event => { const jobs = []; await handleSlack(signed(JSON.stringify({ type: 'event_callback', authorizations: [{ user_id: 'BOT' }], event })), env, { waitUntil: p => jobs.push(p) }, fakeFetch); await Promise.all(jobs); };
+  await run({ type: 'message', channel: 'C1', channel_type: 'group', user: 'U1', text: '<@U9> did you top up openrouter yourself?', ts: 'T1' });
+  assert.equal(posts.length, 0);
+  assert.match(asked[0].input.at(-2).content, /tags another person/);
+  await run({ type: 'app_mention', channel: 'C1', user: 'U1', text: '<@BOT> spend today?', ts: 'T2' });
+  assert.equal(posts.length, 1);
+  assert.ok(!asked[1].input.some(m => m.role === 'system' && /NO_REPLY/.test(m.content)));
 });
