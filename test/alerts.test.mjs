@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { decide } from '../src/alerts.mjs';
+import { decide, slackPayload } from '../src/alerts.mjs';
 
 const now = new Date('2026-12-02T09:05:00Z');
 const charge = (usd, at = '2026-12-02T08:00:00Z') => ({ at, category: 'openrouter', vendor: 'Openrouter', amount: usd, currency: 'USD', usd });
@@ -18,7 +18,7 @@ test('a large charge is posted once, and not on the first run', () => {
 test('daily summary goes out once after 08:00 UTC', () => {
   const r = decide({ body: body([]), state: { seenCharges: [] }, now });
   assert.equal(r.messages.length, 1);
-  assert.match(r.messages[0], /Tuesday 1 December\*\n\*Cards: \$6,330\*/);
+  assert.match(r.messages[0], /Tuesday 1 December\*\n\n\*Cards: \$6,330\*/);
   assert.equal(decide({ body: body([]), state: r.state, now }).messages.length, 0);
   assert.equal(decide({ body: body([]), state: { seenCharges: [] }, now: new Date('2026-12-02T07:50:00Z') }).messages.length, 0);
 });
@@ -41,4 +41,13 @@ test('OpenRouter spike against the 30-day hourly average', () => {
   const r = decide({ body: body([], or(1500)), state, now });
   assert.match(r.messages[0], /spike:\* \$500 in the last hour, against \$100/);
   assert.equal(decide({ body: body([], or(1600)), state: { ...r.state, orSamples: state.orSamples }, now }).messages.length, 0);
+});
+
+test('the daily summary puts the month under a Slack divider', () => {
+  const text = decide({ body: body([]), state: { seenCharges: [] }, now }).messages[0];
+  assert.match(text, /\n<divider>\n\*December so far \(\$[\d,]+\):\*\n• /);
+  const p = slackPayload(text);
+  assert.deepEqual(p.blocks.map(b => b.type), ['section', 'divider', 'section']);
+  assert.doesNotMatch(p.text, /<divider>/);
+  assert.deepEqual(slackPayload('plain'), { text: 'plain' });
 });

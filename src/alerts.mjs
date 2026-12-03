@@ -20,8 +20,19 @@ const num = (v, d) => (v === undefined || v === '' || !Number.isFinite(Number(v)
 const usd = v => `$${Math.round(v).toLocaleString('en-US')}`;
 const money = (v, cur) => `${new Intl.NumberFormat('en-GB', { style: 'currency', currency: cur, maximumFractionDigits: 0 }).format(v)}`;
 
+// A line holding only DIVIDER becomes a Slack divider (a horizontal rule); mrkdwn has none.
+export const DIVIDER = '<divider>';
+export function slackPayload(text) {
+  const parts = text.split(`\n${DIVIDER}\n`);
+  if (parts.length === 1) return { text };
+  return {
+    text: parts.join('\n\n'),
+    blocks: parts.flatMap((part, i) => [...(i ? [{ type: 'divider' }] : []), { type: 'section', text: { type: 'mrkdwn', text: part } }]),
+  };
+}
+
 export async function postSlack(webhook, text, fetchImpl = fetch) {
-  const response = await fetchImpl(webhook, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text }), signal: AbortSignal.timeout(10000) });
+  const response = await fetchImpl(webhook, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(slackPayload(text)), signal: AbortSignal.timeout(10000) });
   if (!response.ok) throw new Error(`Slack webhook returned ${response.status}`);
 }
 
@@ -144,15 +155,19 @@ export function decide({ body, accounts, state = {}, env = {}, now = new Date() 
         return [...m].filter(([, v]) => v >= 1).sort((a, b) => b[1] - a[1]).slice(0, 5).map(([k, v]) => `• ${k.replace(/^[^/]+\//, '')}: ${usd(v)}`);
       };
       if (used != null) {
-        lines.push(`*OpenRouter usage: ${usd(used)}*${avg != null ? ` (7-day average ${usd(avg)} a day)` : ''}`, ...(orDay ? top5([orDay]) : []));
+        lines.push('', `*Of which OpenRouter usage: ${usd(used)}*${avg != null ? ` (7-day average ${usd(avg)} a day)` : ''}`, ...(orDay ? top5([orDay]) : []));
       } else if (recent.length) {
-        lines.push(`*OpenRouter usage, last ${recent.length} days: ${usd(recent.reduce((a, d) => a + d.total, 0))}* (${usd(avg)} a day)`, ...top5(recent));
+        lines.push('', `*Of which OpenRouter usage, last ${recent.length} days: ${usd(recent.reduce((a, d) => a + d.total, 0))}* (${usd(avg)} a day)`, ...top5(recent));
       }
     }
 
-    const month = data.categories.filter(c => c.total > 0).map(c => `${c.name} ${usd(c.total)}${c.projected != null && data.month?.elapsedDays >= 7 ? ` (on track for ${usd(c.projected)})` : ''}`);
-    if (month.length) lines.push(`*${new Date(t).toLocaleDateString('en-GB', { month: 'long' })} so far:* ${month.join(', ')}`);
-    out.push(`*AI spend, ${new Date(`${yesterday}T12:00:00Z`).toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' })}*\n${lines.join('\n')}`);
+    const spent = data.categories.filter(c => c.total > 0);
+    if (spent.length) {
+      const total = spent.reduce((a, c) => a + c.total, 0);
+      lines.push(DIVIDER, `*${new Date(t).toLocaleDateString('en-GB', { month: 'long' })} so far (${usd(total)}):*`,
+        ...spent.map(c => `• ${c.name}: ${usd(c.total)}${c.projected != null && data.month?.elapsedDays >= 7 ? ` (on track for ${usd(c.projected)})` : ''}`));
+    }
+    out.push(`*AI spend, ${new Date(`${yesterday}T12:00:00Z`).toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' })}*\n\n${lines.join('\n')}`);
     next.summaryDate = today;
   }
 
