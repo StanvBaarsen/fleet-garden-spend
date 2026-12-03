@@ -6,7 +6,7 @@
 import { fetchExpenses, fetchRates, summarize } from './spend.mjs';
 import { fetchOpenRouter, summarizeOpenRouter } from './openrouter.mjs';
 import { alert } from './alerts.mjs';
-import { handleSlack, handleAdminDelete } from './slack.mjs';
+import { handleSlack, handleAdminDelete, handleAsk } from './slack.mjs';
 
 const startOfLastMonth = now => new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 1));
 // HISTORY_FROM (YYYY-MM-DD) extends the daily and monthly history further back than last month.
@@ -70,12 +70,13 @@ export async function publish(env, now = new Date(), fetchImpl = fetch) {
 
 export default {
   async scheduled(_event, env, ctx) { ctx.waitUntil(publish(env)); },
-  // Two routes: Slack's signed events for the AI spend bot, and Stan's token-guarded /admin/delete (src/slack.mjs). Everything
+  // Three routes: Slack's signed events for the AI spend bot, Stan's token-guarded /admin/delete, and stan-bot's token-guarded /ask (src/slack.mjs). Everything
   // else gets nothing.
   async fetch(request, env, ctx) {
     const { pathname } = new URL(request.url);
     if (request.method === 'POST' && pathname === '/slack/events') return handleSlack(request, env, ctx);
     if (request.method === 'POST' && pathname === '/admin/delete') return handleAdminDelete(request, env);
+    if (request.method === 'POST' && pathname === '/ask') return handleAsk(request, env);
     return new Response('Not found', { status: 404 });
   },
 };

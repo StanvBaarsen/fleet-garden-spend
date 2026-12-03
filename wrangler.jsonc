@@ -4,7 +4,7 @@
   "name": "fleet-garden-spend",
   "main": "src/index.mjs",
   "compatibility_date": "2026-11-01",
-  // workers.dev serves only POST /slack/events, which needs a valid Slack signature, and POST /admin/delete, which needs the ADMIN_TOKEN secret.
+  // workers.dev serves only POST /slack/events (valid Slack signature), POST /admin/delete (ADMIN_TOKEN secret) and POST /ask (ASK_TOKEN secret, for stan-bot).
   "workers_dev": true,
   "preview_urls": false,
   "triggers": { "crons": ["*/10 * * * *"] },

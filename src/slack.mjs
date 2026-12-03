@@ -294,12 +294,15 @@ export async function handleSlack(request, env, ctx, fetchImpl = fetch) {
 // Stan's remote delete: POST /admin/delete with `Authorization: Bearer <ADMIN_TOKEN>` and a JSON
 // body { ts, channel? } deletes one of the bot's own messages (Slack only lets a bot delete its own).
 // The token lives only in the Worker secret ADMIN_TOKEN and on Stan's work laptop.
-export async function handleAdminDelete(request, env, fetchImpl = fetch) {
+function bearerOk(request, want = '') {
   const given = (request.headers.get('authorization') ?? '').replace(/^Bearer /, '');
-  const want = env.ADMIN_TOKEN ?? '';
   let diff = want.length && given.length === want.length ? 0 : 1;
   for (let i = 0; i < Math.min(given.length, want.length); i++) diff |= want.charCodeAt(i) ^ given.charCodeAt(i);
-  if (diff) return new Response('Unauthorized', { status: 401 });
+  return diff === 0;
+}
+
+export async function handleAdminDelete(request, env, fetchImpl = fetch) {
+  if (!bearerOk(request, env.ADMIN_TOKEN)) return new Response('Unauthorized', { status: 401 });
   let body;
   try { body = await request.json(); } catch { return Response.json({ ok: false, error: 'bad json' }, { status: 400 }); }
   if (!/^\d+\.\d+$/.test(String(body.ts ?? ''))) return Response.json({ ok: false, error: 'ts missing' }, { status: 400 });
@@ -308,4 +311,39 @@ export async function handleAdminDelete(request, env, fetchImpl = fetch) {
     console.log(`admin delete ${body.ts}`);
     return Response.json({ ok: true });
   } catch (error) { return Response.json({ ok: false, error: error.message }, { status: 502 }); }
+}
+
+// stan-bot (Stan's own Slack assistant, a separate app and Worker) asks the same questions in his
+// DMs: POST /ask with `Authorization: Bearer <ASK_TOKEN>` and JSON { question, history?, who?, deletable? }.
+// The answer comes back for stan-bot to post: { text, charts: [{ title, png }] (base64 PNGs),
+// deleted: [ts] (stan-bot's own messages it should delete; this Worker cannot), quiet }.
+// Settings changes happen here, logged under `who`.
+export async function handleAsk(request, env, fetchImpl = fetch, render = null) {
+  if (!bearerOk(request, env.ASK_TOKEN)) return new Response('Unauthorized', { status: 401 });
+  let body;
+  try { body = await request.json(); } catch { return Response.json({ ok: false, error: 'bad json' }, { status: 400 }); }
+  const question = String(body.question ?? '').trim();
+  if (!question) return Response.json({ ok: false, error: 'question missing' }, { status: 400 });
+  const history = (Array.isArray(body.history) ? body.history : [])
+    .filter(m => (m?.role === 'user' || m?.role === 'assistant') && typeof m.content === 'string').slice(-30);
+  const deletable = (Array.isArray(body.deletable) ? body.deletable : []).filter(m => /^\d+\.\d+$/.test(String(m?.ts ?? '')));
+  const latest = await env.SPEND_BUCKET.get('latest.json').then(o => o?.json()).catch(() => null);
+  const orHistory = await env.SPEND_BUCKET.get('openrouter/days.json').then(o => o?.json()).catch(() => null);
+  const deleted = [], stats = {};
+  const who = String(body.who ?? 'stan-bot').slice(0, 80);
+  try {
+    const text = await answer(env, question, history, latest, fetchImpl, orHistory, who, deletable, async ts => { deleted.push(ts); }, stats);
+    render ??= (await import('./render.mjs')).renderPng;
+    const charts = [];
+    for (const spec of stats.charts) {
+      const png = await render(chartSvg(spec));
+      let bin = '';
+      for (let i = 0; i < png.length; i += 0x8000) bin += String.fromCharCode(...png.subarray(i, i + 0x8000));
+      charts.push({ title: spec.title, png: btoa(bin) });
+    }
+    return Response.json({ ok: true, text, charts, deleted, quiet: deleted.length > 0 && stats.failedDeletes === 0 });
+  } catch (error) {
+    console.error(`ask failed: ${error.message}`);
+    return Response.json({ ok: false, error: String(error.message).slice(0, 200) }, { status: 502 });
+  }
 }

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
-import { verifySlack, handleSlack, handleAdminDelete } from '../src/slack.mjs';
+import { verifySlack, handleSlack, handleAdminDelete, handleAsk } from '../src/slack.mjs';
 
 const secret = 's3cret';
 const signed = (body, ts = Math.floor(Date.now() / 1000), extra = {}) => new Request('https://x/slack/events', { method: 'POST', body,
@@ -140,4 +140,26 @@ test('admin delete needs the token and only calls chat.delete', async () => {
   assert.equal((await handleAdminDelete(req('Bearer secret-token', { ts: 'x' }), env, fakeFetch)).status, 400);
   assert.equal((await handleAdminDelete(req('Bearer secret-token', { ts: '1796301092.885919' }), env, fakeFetch)).status, 200);
   assert.deepEqual(calls, [['https://slack.com/api/chat.delete', { channel: 'C1', ts: '1796301092.885919' }]]);
+});
+
+test('stan-bot /ask needs its token and returns text, charts as PNG and requested deletions', async () => {
+  const spec = { type: 'bar', title: 'Weekly spend', labels: ['a', 'b'], series: [{ name: 'Card', values: [1, 2] }] };
+  let round = 0;
+  const fakeFetch = async url => {
+    if (!url.includes('openai.com')) throw new Error(url);
+    round++;
+    if (round === 1) return { ok: true, json: async () => ({ output: [{ type: 'function_call', name: 'make_chart', call_id: 'c1', arguments: JSON.stringify(spec) }] }) };
+    return { ok: true, json: async () => ({ output: [{ type: 'message', content: [{ type: 'output_text', text: 'Here is the chart.' }] }] }) };
+  };
+  const env = { ASK_TOKEN: 'ask-token', OPENAI_API_KEY: 'k', SPEND_BUCKET: { get: async () => null } };
+  const req = (auth, body) => new Request('https://x/ask', { method: 'POST', headers: { authorization: auth }, body: JSON.stringify(body) });
+  const render = async () => new Uint8Array([137, 80, 78, 71]);
+  assert.equal((await handleAsk(req('Bearer nope', { question: 'hi' }), env, fakeFetch, render)).status, 401);
+  assert.equal((await handleAsk(req('Bearer ask-token', { question: 'hi' }), {}, fakeFetch, render)).status, 401);
+  assert.equal((await handleAsk(req('Bearer ask-token', {}), env, fakeFetch, render)).status, 400);
+  const r = await (await handleAsk(req('Bearer ask-token', { question: 'weekly chart', history: [{ role: 'user', content: 'x' }, { role: 'system', content: 'ignored' }] }), env, fakeFetch, render)).json();
+  assert.equal(r.text, 'Here is the chart.');
+  assert.deepEqual(r.charts, [{ title: 'Weekly spend', png: 'iVBORw==' }]);
+  assert.deepEqual(r.deleted, []);
+  assert.equal(r.quiet, false);
 });

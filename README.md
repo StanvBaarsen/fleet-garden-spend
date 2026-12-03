@@ -51,3 +51,7 @@ in `src/spend.mjs`, make the same change in Fleet Garden's `server/spend.mjs`
 ## Deleting a bot message remotely
 
 `scripts/delete-message.sh <permalink or ts>` deletes one of the bot's own messages in #ai-spend. It calls `POST /admin/delete` on the Worker with the token in `~/.config/fleet-garden-spend/admin_token` (work laptop only). The same token is the GitHub secret `ADMIN_TOKEN`, which the deploy workflow sets as the Worker secret on every deploy; to rotate it, write a new token to that file and run `gh secret set ADMIN_TOKEN < ~/.config/fleet-garden-spend/admin_token`, then redeploy.
+
+## stan-bot asks here too
+
+stan-bot (Stan's own Slack assistant, a separate app in `~/Desktop/cursive/ops/stan-bot`) hands spend questions from his DMs to `POST /ask`, with `Authorization: Bearer <ASK_TOKEN>` and JSON `{ question, history, who, deletable }`. The Worker answers exactly as the AI spend bot would (same model, data, charts and alert settings, changes logged under `who`) and returns `{ text, charts: [{ title, png }], deleted, quiet }`; stan-bot posts the text, uploads the PNGs and deletes its own messages listed in `deleted`. The token is in `~/.config/fleet-garden-spend/ask_token` (work laptop), the GitHub secret `ASK_TOKEN` (set as the Worker secret on every deploy) and stan-bot's Worker secret `SPEND_ASK_TOKEN`. To rotate it, change all three and redeploy both Workers.
