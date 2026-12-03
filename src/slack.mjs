@@ -46,10 +46,40 @@ async function channelMembers(env, fetchImpl) {
 }
 
 // What Claude sees: the latest summary, trimmed to what questions need.
-export function context(latest, orHistory = null) {
+// The current week (from Monday) and month so far, with how much of each has passed to the
+// hour, and a straight-line projection to the full period. Worked out here so the model never
+// has to count days itself (it once counted 3 days on a Thursday and treated today as complete).
+export function partialPeriods(latest, orDays, now = new Date()) {
+  const DAY = 86400000, t = now.getTime();
+  const iso = ms => new Date(ms).toISOString().slice(0, 10);
+  const today = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+  const weekStart = today - ((now.getUTCDay() + 6) % 7) * DAY;
+  const monthStart = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1);
+  const monthDays = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1) - DAY).getUTCDate();
+  const cardDays = latest?.data?.days ?? [];
+  const sum = (days, from, pick) => days.filter(x => String(x.date).slice(0, 10) >= iso(from) && String(x.date).slice(0, 10) <= iso(today)).reduce((a, x) => a + pick(x), 0);
+  const period = (from, length) => {
+    const elapsed = (t - from) / DAY;
+    const card = sum(cardDays, from, x => Object.values(x.byCategory ?? {}).reduce((a, b) => a + b, 0));
+    const byVendor = Object.fromEntries((latest?.data?.categories ?? []).map(c => [c.name, sum(cardDays, from, x => x.byCategory?.[c.id] ?? 0)]));
+    const or = sum(orDays ?? [], from, x => x.total ?? 0);
+    const scale = length / elapsed, r = v => Math.round(v);
+    return {
+      start: iso(from), lengthDays: length, elapsedDays: Math.round(elapsed * 100) / 100,
+      cardRealisedUsd: r(card), cardProjectedUsd: r(card * scale),
+      cardByVendor: Object.fromEntries(Object.entries(byVendor).map(([k, v]) => [k, { realisedUsd: r(v), projectedUsd: r(v * scale) }])),
+      openrouterUsageRealisedUsd: orDays ? r(or) : null, openrouterUsageProjectedUsd: orDays ? r(or * scale) : null,
+    };
+  };
+  return { now: now.toISOString(), thisWeek: period(weekStart, 7), thisMonth: period(monthStart, monthDays) };
+}
+
+export function context(latest, orHistory = null, now = new Date()) {
   const d = latest?.data, or = latest?.openrouter?.data;
+  const orDays = orHistory?.days?.length ? orHistory.days : or?.days;
   return JSON.stringify({
     updatedAt: latest?.updatedAt, revolutStatus: latest?.status, revolutError: latest?.error,
+    partialPeriods: partialPeriods(latest, orDays, now),
     cardSpend: d && {
       currency: 'USD (converted at the rates given)', rates: d.rates, month: d.month,
       byVendorThisMonth: d.categories, months: d.months, weeks: d.weeks, days: d.days,
@@ -77,7 +107,8 @@ You can draw charts with the make_chart tool; they are attached to your reply as
 - The title states what the chart shows in plain words, as a finding when there is one ("OpenRouter usage doubled in November"), never a slogan. Put the source and period in note.
 - Use about 7 to 31 daily points, or weeks or months for longer spans. Keep to 6 series at most; fold the rest into "Other".
 - Take every value straight from the data; do not estimate or interpolate unless asked. Use null where a day has no data.
-- When asked to project or extrapolate, scale only from complete days (today is still in progress, so leave it out), list those labels in estimated so they are drawn as estimates, and say in the text how the projection was made. Card charges come in lumps (OpenRouter top-ups), so call projections from fewer than five days rough.
+- For the current week or month, use partialPeriods: it has the exact time elapsed (to the hour, today included as a fraction) and ready-made straight-line projections. Use those figures rather than counting days or scaling yourself. Weeks start on Monday (UTC).
+- When asked to project or extrapolate, keep the realised figures in series and put the projected totals in projected, so the chart shows the realised part solid and the projection dotted on top, and say in the text how the projection was made. Card charges come in lumps (OpenRouter top-ups), so call projections from fewer than five days rough.
 - One chart per answer, two at most when they show different things. Your text then gives the headline number and one or two lines of explanation; do not describe the chart's colours or layout.`;
 
 export const MODEL = 'gpt-6.2-sol';
