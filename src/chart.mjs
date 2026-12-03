@@ -199,9 +199,9 @@ export function chartSvg(spec) {
           const yt = Y(p), yb = Y(totals[i]);
           out.push(`<rect x="${(left + 0.6).toFixed(1)}" y="${yt.toFixed(1)}" width="${(w - 1.2).toFixed(1)}" height="${(yb - yt).toFixed(1)}" fill="url(#hatch)" stroke="${MUTED}" stroke-width="1.2" stroke-dasharray="4 3"/>`);
           if (n <= 14) {
-            text(X(i), yt - 7, `~${money(p, unit)}`, { size: 12, fill: MUTED, anchor: 'middle' });
-            // The realised total sits just above the solid part when the dotted box has room.
-            if (yb - yt > 24) { out.push(`<rect x="${(X(i) - textWidth(money(totals[i], unit), 12) / 2 - 4).toFixed(1)}" y="${(yb - 21).toFixed(1)}" width="${(textWidth(money(totals[i], unit), 12) + 8).toFixed(1)}" height="16" fill="${PAPER}"/>`); text(X(i), yb - 8, money(totals[i], unit), { size: 12, fill: INK, anchor: 'middle' }); }
+            // Both figures sit above the bar, so nothing crosses the dotted box.
+            text(X(i), yt - 22, `~${money(p, unit)}`, { size: 12, fill: INK, anchor: 'middle' });
+            text(X(i), yt - 8, `${money(totals[i], unit)} so far`, { size: 10.5, fill: MUTED, anchor: 'middle' });
           }
         } else if (n <= 14 && groups === 1) text(X(i), Y(totals[i]) - 7, money(totals[i], unit), { size: 12, fill: INK, anchor: 'middle' });
       });

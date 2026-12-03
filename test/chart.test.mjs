@@ -46,7 +46,7 @@ test('the bot collects charts the model draws, and posts them with the answer', 
 test('projections draw the realised part solid and the rest dotted', () => {
   const s = { type: 'stacked_bar', title: 't', labels: ['a', 'b'], series: [{ name: 'OpenAI', values: [10, 20] }], unit: 'usd', projected: [null, 60], note: null };
   const svg = chartSvg(s);
-  assert.match(svg, /url\(#hatch\)/); assert.match(svg, />Projected</); assert.match(svg, />~\$60</); assert.match(svg, />\$20</);
+  assert.match(svg, /url\(#hatch\)/); assert.match(svg, />Projected</); assert.match(svg, />~\$60</); assert.match(svg, />\$20 so far</);
   assert.match(chartSvg({ ...s, type: 'line' }), /stroke-dasharray="5 4"/);
   assert.throws(() => validateChart({ ...s, projected: [1] }), /one entry per label/);
   assert.throws(() => validateChart({ ...s, type: 'hbar' }), /projected works for/);
