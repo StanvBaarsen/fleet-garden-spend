@@ -4,6 +4,7 @@
 // (SLACK_CHANNEL_ID) get answers, and only in that channel or in a DM, because the answers
 // carry the company's AI spend. OpenAI's gpt-6.2-sol (OPENAI_API_KEY) answers from the latest summary in R2.
 import { SETTINGS, loadSettings, setSetting } from './settings.mjs';
+import { CHART_TOOL, chartSvg } from './chart.mjs';
 
 const SLACK = 'https://slack.com/api';
 const enc = new TextEncoder();
@@ -69,12 +70,19 @@ Answer in Slack mrkdwn (*bold*, bullet lists with •), briefly: lead with the n
 
 You can also change the #ai-spend alert settings with the set_alert_setting tool when someone asks. The current settings and what each means are in <settings>. Work out which setting the request means; if it is ambiguous, ask instead of guessing. After a change, say plainly what changed (old value, new value) and what the alert will now do. Only change settings when asked to.
 
-You can delete your own messages (alerts and earlier answers) with the delete_message tool when someone asks you to remove, delete or unsend one. The messages you may delete are listed in <your_messages>, newest last; pick the one the person means (in a thread, "this" or "that" usually means the thread's first message). If it is unclear which one, ask instead of guessing. Never delete anything unasked. When every deletion you were asked for worked, your reply is not posted (the message vanishing is the confirmation), so just end with a short note. If one failed or you need to ask which message, say so and that reply is posted.`;
+You can delete your own messages (alerts and earlier answers) with the delete_message tool when someone asks you to remove, delete or unsend one. The messages you may delete are listed in <your_messages>, newest last; pick the one the person means (in a thread, "this" or "that" usually means the thread's first message). If it is unclear which one, ask instead of guessing. Never delete anything unasked. When every deletion you were asked for worked, your reply is not posted (the message vanishing is the confirmation), so just end with a short note. If one failed or you need to ask which message, say so and that reply is posted.
+
+You can draw charts with the make_chart tool; they are attached to your reply as images. Draw one when a picture answers better than a few numbers: anything over time (a trend, a spike, this month against last), a comparison of more than three things, a breakdown of a total. When someone asks for a chart, graph or plot, always draw one. Do not draw one for a single number or a yes/no question. How to chart well:
+- Pick the form from the question: line for change over days or weeks; bar for one value per month or week; stacked_bar for totals split by vendor or model; hbar for a ranking of models, API keys or vendors, largest first.
+- The title states what the chart shows in plain words, as a finding when there is one ("OpenRouter usage doubled in November"), never a slogan. Put the source and period in note.
+- Use about 7 to 31 daily points, or weeks or months for longer spans. Keep to 6 series at most; fold the rest into "Other".
+- Take every value straight from the data; do not estimate or interpolate. Use null where a day has no data.
+- One chart per answer, two at most when they show different things. Your text then gives the headline number and one or two lines of explanation; do not describe the chart's colours or layout.`;
 
 export const MODEL = 'gpt-6.2-sol';
 
 // OpenAI's Responses API: chat completions refuses function tools on this model.
-const TOOLS = [{
+const TOOLS = [CHART_TOOL, {
   type: 'function',
   name: 'set_alert_setting',
   description: 'Change one #ai-spend alert setting. Use only when the person asks for a change.',
@@ -106,9 +114,10 @@ async function respond(env, input, fetchImpl) {
 
 // deletable: the bot's own messages the person may ask it to delete ({ ts, text }), and
 // remove(ts), which deletes one in Slack.
-// stats.deleted / stats.failedDeletes are filled in so the caller can stay quiet after a clean delete.
+// stats.deleted / stats.failedDeletes are filled in so the caller can stay quiet after a clean delete;
+// stats.charts collects the charts the model drew (checked specs, rendered by the caller).
 export async function answer(env, question, history, latest, fetchImpl = fetch, orHistory = null, who = 'someone', deletable = [], remove = null, stats = {}) {
-  stats.deleted = 0; stats.failedDeletes = 0;
+  stats.deleted = 0; stats.failedDeletes = 0; stats.charts = [];
   const settings = await loadSettings(env);
   const described = Object.fromEntries(Object.entries(SETTINGS).map(([k, v]) => [k, { value: settings[k], means: v.about, allowed: `${v.min} to ${v.max}` }]));
   const input = [
@@ -116,7 +125,7 @@ export async function answer(env, question, history, latest, fetchImpl = fetch, 
     { role: 'system', content: `${SYSTEM}\n\n<data>\n${context(latest, orHistory)}\n</data>\n\n<settings>\n${JSON.stringify(described)}\n</settings>\n\n<your_messages>\n${JSON.stringify(deletable.map(m => ({ ts: m.ts, posted: new Date(Number(m.ts) * 1000).toISOString(), text: String(m.text ?? '').slice(0, 300) })))}\n</your_messages>` },
     ...history, { role: 'user', content: question },
   ];
-  for (let round = 0; round < 4; round++) {
+  for (let round = 0; round < 6; round++) {
     const output = await respond(env, input, fetchImpl);
     const calls = output.filter(o => o.type === 'function_call');
     if (!calls.length) {
@@ -129,7 +138,12 @@ export async function answer(env, question, history, latest, fetchImpl = fetch, 
       let result;
       try {
         const args = JSON.parse(call.arguments);
-        if (call.name === 'delete_message') {
+        if (call.name === 'make_chart') {
+          if (stats.charts.length >= 2) throw new Error('two charts per answer at most');
+          chartSvg(args); // throws a message the model can fix
+          stats.charts.push(args);
+          result = { ok: true, note: 'The chart will be attached to your reply.' };
+        } else if (call.name === 'delete_message') {
           if (!remove || !deletable.some(m => m.ts === args.ts)) throw new Error('that is not one of your messages listed in <your_messages>');
           await remove(args.ts);
           console.log(`message ${args.ts} deleted at the request of ${who}`);
@@ -194,7 +208,27 @@ export async function handleEvent(env, event, fetchImpl = fetch, botUserId = nul
   catch (error) { console.error(`model call failed: ${error.message}`); text = `Something went wrong answering that (${String(error.message).slice(0, 120)}).`; }
   // A clean delete posts nothing: a confirmation would just be one more message to delete.
   if (stats.deleted > 0 && stats.failedDeletes === 0) return;
+  if (stats.charts?.length) {
+    try { await postCharts(env, event.channel, isDm && !event.thread_ts ? undefined : thread, text, stats.charts, fetchImpl); return; }
+    catch (error) { console.error(`chart upload failed: ${error.message}`); text += `\n\n_(I drew a chart but could not attach it: ${String(error.message).slice(0, 120)}.)_`; }
+  }
   await reply(text);
+}
+
+// Charts go up as files with the answer as their comment, so the reply is one message.
+// Slack's upload flow: get an upload URL per file, send the bytes there, then share them.
+export async function postCharts(env, channel, threadTs, text, specs, fetchImpl = fetch, render = null) {
+  render ??= (await import('./render.mjs')).renderPng;
+  const files = [];
+  for (const [i, spec] of specs.entries()) {
+    const png = await render(chartSvg(spec));
+    const name = `ai-spend-chart-${i + 1}.png`;
+    const { upload_url, file_id } = await slack(env, 'files.getUploadURLExternal', { filename: name, length: png.length, alt_text: spec.title.slice(0, 1000) }, fetchImpl);
+    const sent = await fetchImpl(upload_url, { method: 'POST', body: png });
+    if (!sent.ok) throw new Error(`upload returned ${sent.status}`);
+    files.push({ id: file_id, title: spec.title });
+  }
+  await slack(env, 'files.completeUploadExternal', { files: JSON.stringify(files), channel_id: channel, thread_ts: threadTs, initial_comment: text }, fetchImpl);
 }
 
 export async function handleSlack(request, env, ctx, fetchImpl = fetch) {
