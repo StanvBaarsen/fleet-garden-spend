@@ -11,6 +11,8 @@ Every 10 minutes it reads:
   contracts, not cards, so it is left out;
 - usage from OpenRouter (a read-only management key), by API key, model and day.
 
+It also keeps its own hourly OpenRouter record, `openrouter/hourly.json` (since 3 December 2026): OpenRouter only reports usage per day, so the Worker stores the all-time total and each API key's total at the first run of every UTC hour, for 31 days. The bot turns that into usage per hour and per key for the last 7 days.
+
 It writes the summary (no cardholder names, no other expenses, no keys) to the
 private R2 bucket `fleet-garden-spend`: `latest.json`, plus `daily/<date>.json`.
 Fleet Garden reads that bucket with a read-only token scoped to it.

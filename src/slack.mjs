@@ -7,6 +7,12 @@ import { SETTINGS, loadSettings, setSetting } from './settings.mjs';
 import { CHART_TOOL, chartSvg } from './chart.mjs';
 
 const SLACK = 'https://slack.com/api';
+
+async function loadOrHistory(env) {
+  const [days, hourly] = await Promise.all(['openrouter/days.json', 'openrouter/hourly.json']
+    .map(k => env.SPEND_BUCKET.get(k).then(o => o?.json()).catch(() => null)));
+  return days || hourly ? { ...(days ?? {}), hourly } : null;
+}
 const enc = new TextEncoder();
 
 export async function verifySlack(request, body, secret, now = Date.now()) {
@@ -74,6 +80,27 @@ export function partialPeriods(latest, orDays, now = new Date()) {
   return { now: now.toISOString(), thisWeek: period(weekStart, 7), thisMonth: period(monthStart, monthDays) };
 }
 
+// Usage per hour from the Worker's own snapshots (openrouter/hourly.json): one row per stretch
+// between two snapshots, normally one UTC hour. The last row is the hour in progress (partial).
+// A row longer than 70 minutes means runs were missed; it is not split, but marked.
+export function hourlyUsage(store, now = new Date(), hours = 168) {
+  const snaps = [...(store?.snapshots ?? [])];
+  if (store?.latest && (!snaps.length || store.latest.t > snaps.at(-1).t)) snaps.push(store.latest);
+  const from = now.getTime() - hours * 3600000, r = v => Math.round(v * 100) / 100;
+  const rows = [];
+  for (let i = 0; i + 1 < snaps.length; i++) {
+    const a = snaps[i], b = snaps[i + 1];
+    if (b.t < from) continue;
+    const minutes = Math.round((b.t - a.t) / 60000);
+    const byKey = Object.entries(b.keys ?? {}).map(([k, v]) => [k, r(v - (a.keys?.[k] ?? v))]).filter(([, v]) => v > 0.5)
+      .sort((x, y) => y[1] - x[1]).slice(0, 5);
+    rows.push({ hourUtc: new Date(a.t).toISOString().slice(0, 13) + ':00Z', usd: r(b.used - a.used), minutesCovered: minutes,
+      ...(i + 2 === snaps.length && b === store.latest && minutes < 60 ? { partial: true } : {}),
+      ...(minutes > 70 ? { gap: true } : {}), topKeys: Object.fromEntries(byKey) });
+  }
+  return { recordedSince: snaps[0] ? new Date(snaps[0].t).toISOString() : null, hours: rows };
+}
+
 export function context(latest, orHistory = null, now = new Date()) {
   const d = latest?.data, or = latest?.openrouter?.data;
   const orDays = orHistory?.days?.length ? orHistory.days : or?.days;
@@ -85,7 +112,8 @@ export function context(latest, orHistory = null, now = new Date()) {
       byVendorThisMonth: d.categories, months: d.months, weeks: d.weeks, days: d.days,
       charges: d.charges,
     },
-    openrouterUsage: or ? { ...or, days: orHistory?.days?.length ? orHistory.days : or.days } : null, openrouterStatus: latest?.openrouter?.status ?? 'off', openrouterError: latest?.openrouter?.error ?? null,
+    openrouterUsage: or ? { ...or, days: orHistory?.days?.length ? orHistory.days : or.days } : null,
+    openrouterHourly: orHistory?.hourly ? hourlyUsage(orHistory.hourly, now) : null, openrouterStatus: latest?.openrouter?.status ?? 'off', openrouterError: latest?.openrouter?.error ?? null,
   });
 }
 
@@ -94,6 +122,7 @@ const SYSTEM = `You are the AI spend bot in Cursive's Slack. Cursive is a post-t
 The data has two independent sources:
 - cardSpend: card charges from Revolut Business to AI vendors (OpenRouter, OpenAI, Anthropic, Cursor), converted to USD. OpenRouter card charges are credit top-ups, not usage. Each one costs more than the credit it buys: OpenRouter adds a 5.5% fee and then 20% UK VAT, so a charge is credit × 1.055 × 1.2 (about 1.266×). A $6,330 charge buys $5,000 of credit ($275 fee, $1,055 VAT); a £4,846 one is also $5,000 of credit. To compare top-ups with usage, divide the charges by 1.266 first; checked on 3 December 2026, top-ups divided that way matched usage to within the change in credit balance. Almost all OpenRouter top-ups are on one company card; a few were on founders' personal cards, and those went into the same OpenRouter account. Revolut dates a charge when it settles, often hours after the purchase, so day-by-day comparisons with usage can shift by a day; compare over a week or more.
 - openrouterUsage: what OpenRouter says was actually used, by API key, model and day (every day kept since 31 October 2026; each day splits out the models that were top at the time, the rest is "other"), plus credit balance. It covers only the OpenRouter account the Worker's key can see; card top-ups may also fund other OpenRouter accounts, so top-ups and usage need not match.
+- openrouterHourly: OpenRouter usage per UTC hour for the last 7 days, worked out by this Worker from OpenRouter's running total (OpenRouter itself only reports days). Each row has the hour's usage and the five API keys that used most in it. Recording started at recordedSince (3 December 2026); there is no hourly data before that, so say so if asked about earlier hours and offer daily figures instead. A row marked partial is the hour in progress; one marked gap covers more than an hour because runs were missed. For hourly questions over more than a day, a line chart works best.
 Compute (GPUs) is bought on contracts, not cards, so it is not here; say so if asked.
 
 Answer in Slack mrkdwn (*bold*, bullet lists with •), briefly: lead with the number, then a line or two of explanation. Use dollar amounts rounded to whole dollars. Never invent figures: if the data cannot answer the question, say what is missing. If revolutStatus or openrouterStatus is not "ok", mention that those figures may be stale. Do not use em dashes or ' · ' separators.
@@ -234,7 +263,7 @@ export async function handleEvent(env, event, fetchImpl = fetch, botUserId = nul
     if (history.length && history.at(-1).role === 'user') history.push({ role: 'assistant', content: '(no reply)' });
   }
   const latest = await env.SPEND_BUCKET.get('latest.json').then(o => o?.json()).catch(() => null);
-  const orHistory = await env.SPEND_BUCKET.get('openrouter/days.json').then(o => o?.json()).catch(() => null);
+  const orHistory = await loadOrHistory(env);
   // The bot's own messages it may delete on request: those in this thread plus the channel's
   // recent ones (alerts arrive by webhook but are posted as the same app, so chat.delete works).
   const own = await slack(env, 'auth.test', {}, fetchImpl).then(r => r.bot_id).catch(() => null);
@@ -328,7 +357,7 @@ export async function handleAsk(request, env, fetchImpl = fetch, render = null) 
     .filter(m => (m?.role === 'user' || m?.role === 'assistant') && typeof m.content === 'string').slice(-30);
   const deletable = (Array.isArray(body.deletable) ? body.deletable : []).filter(m => /^\d+\.\d+$/.test(String(m?.ts ?? '')));
   const latest = await env.SPEND_BUCKET.get('latest.json').then(o => o?.json()).catch(() => null);
-  const orHistory = await env.SPEND_BUCKET.get('openrouter/days.json').then(o => o?.json()).catch(() => null);
+  const orHistory = await loadOrHistory(env);
   const deleted = [], stats = {};
   const who = String(body.who ?? 'stan-bot').slice(0, 80);
   try {

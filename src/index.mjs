@@ -46,6 +46,17 @@ export function mergeDays(history, days = []) {
   return { updatedAt: new Date().toISOString(), days: [...byDate.values()].sort((a, b) => a.date.localeCompare(b.date)) };
 }
 
+// OpenRouter only reports usage per day, so the Worker keeps its own hourly record: the all-time
+// total (and each API key's) at the first run of every UTC hour, kept 31 days, plus the latest
+// reading for the hour in progress. The difference between two snapshots is that hour's usage.
+export function addSnapshot(store, t, used, keys = []) {
+  const reading = { t, used, keys: Object.fromEntries(keys.map(k => [k.name, k.total])) };
+  const hour = new Date(t).toISOString().slice(0, 13);
+  const snapshots = (store?.snapshots ?? []).filter(x => x.t > t - 31 * 86400000);
+  if (!snapshots.length || new Date(snapshots.at(-1).t).toISOString().slice(0, 13) !== hour) snapshots.push(reading);
+  return { snapshots, latest: reading };
+}
+
 export async function publish(env, now = new Date(), fetchImpl = fetch) {
   const previous = await env.SPEND_BUCKET.get('latest.json').then(o => o?.json()).catch(() => null);
   const body = await build(env, now, fetchImpl, previous);
@@ -59,6 +70,11 @@ export async function publish(env, now = new Date(), fetchImpl = fetch) {
       const history = await env.SPEND_BUCKET.get('openrouter/days.json').then(o => o?.json()).catch(() => null);
       await env.SPEND_BUCKET.put('openrouter/days.json', JSON.stringify(mergeDays(history, body.openrouter.data.days)), meta);
     } catch (error) { console.error(`openrouter history failed: ${error.message}`); }
+    try {
+      const hourly = await env.SPEND_BUCKET.get('openrouter/hourly.json').then(o => o?.json()).catch(() => null);
+      const or = body.openrouter.data;
+      if (or.totalUsed != null) await env.SPEND_BUCKET.put('openrouter/hourly.json', JSON.stringify(addSnapshot(hourly, now.getTime(), or.totalUsed, or.keys)), meta);
+    } catch (error) { console.error(`openrouter hourly failed: ${error.message}`); }
   }
   console.log(body.status === 'ok'
     ? `written: ${body.data.categories.map(c => `${c.id} $${Math.round(c.total)}`).join(', ')}; openrouter ${body.openrouter?.status ?? 'off'}${body.openrouter?.error ? ` (${body.openrouter.error})` : ''}`
