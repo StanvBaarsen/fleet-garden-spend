@@ -33,7 +33,7 @@ Fleet Garden reads that bucket with a read-only token scoped to it.
 
 ## Asking the bot
 
-Post anything in #ai-spend (it answers every message, in its thread), or message it directly. Slack sends the event to `POST /slack/events` on the Worker's workers.dev address (the only public route; requests without a valid Slack signature get a 401). Only members of #ai-spend get answers. The bot answers with OpenAI's gpt-6.2-sol, from the latest summary in R2, and reads earlier messages in the thread for follow-ups. It can also change the alert settings when asked ("raise the OpenRouter hourly alert to $2,500"): those live in R2 (`alerts/settings.json`, overriding the Worker variables), and every change is logged with who asked in `alerts/settings-log.json`. The allowed settings and ranges are in `src/settings.mjs`.
+Post anything in #ai-spend (it answers every message, in its thread), or message it directly. Slack sends the event to `POST /slack/events` on the Worker's workers.dev address (requests without a valid Slack signature get a 401). Only members of #ai-spend get answers. The bot answers with OpenAI's gpt-6.2-sol, from the latest summary in R2, and reads earlier messages in the thread for follow-ups. It can also change the alert settings when asked ("raise the OpenRouter hourly alert to $2,500"): those live in R2 (`alerts/settings.json`, overriding the Worker variables), and every change is logged with who asked in `alerts/settings-log.json`. The allowed settings and ranges are in `src/settings.mjs`.
 
 ## Deploying
 
@@ -47,3 +47,7 @@ in `src/spend.mjs`, make the same change in Fleet Garden's `server/spend.mjs`
 (in `cursive-labs/platforms-team`), or it will reject the summary.
 
 `npm test` runs the tests.
+
+## Deleting a bot message remotely
+
+`scripts/delete-message.sh <permalink or ts>` deletes one of the bot's own messages in #ai-spend. It calls `POST /admin/delete` on the Worker with the token in `~/.config/fleet-garden-spend/admin_token` (work laptop only). The same token is the GitHub secret `ADMIN_TOKEN`, which the deploy workflow sets as the Worker secret on every deploy; to rotate it, write a new token to that file and run `gh secret set ADMIN_TOKEN < ~/.config/fleet-garden-spend/admin_token`, then redeploy.

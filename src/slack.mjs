@@ -290,3 +290,22 @@ export async function handleSlack(request, env, ctx, fetchImpl = fetch) {
   }));
   return new Response('ok');
 }
+
+// Stan's remote delete: POST /admin/delete with `Authorization: Bearer <ADMIN_TOKEN>` and a JSON
+// body { ts, channel? } deletes one of the bot's own messages (Slack only lets a bot delete its own).
+// The token lives only in the Worker secret ADMIN_TOKEN and on Stan's work laptop.
+export async function handleAdminDelete(request, env, fetchImpl = fetch) {
+  const given = (request.headers.get('authorization') ?? '').replace(/^Bearer /, '');
+  const want = env.ADMIN_TOKEN ?? '';
+  let diff = want.length && given.length === want.length ? 0 : 1;
+  for (let i = 0; i < Math.min(given.length, want.length); i++) diff |= want.charCodeAt(i) ^ given.charCodeAt(i);
+  if (diff) return new Response('Unauthorized', { status: 401 });
+  let body;
+  try { body = await request.json(); } catch { return Response.json({ ok: false, error: 'bad json' }, { status: 400 }); }
+  if (!/^\d+\.\d+$/.test(String(body.ts ?? ''))) return Response.json({ ok: false, error: 'ts missing' }, { status: 400 });
+  try {
+    await slack(env, 'chat.delete', { channel: body.channel ?? env.SLACK_CHANNEL_ID, ts: body.ts }, fetchImpl);
+    console.log(`admin delete ${body.ts}`);
+    return Response.json({ ok: true });
+  } catch (error) { return Response.json({ ok: false, error: error.message }, { status: 502 }); }
+}

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
-import { verifySlack, handleSlack } from '../src/slack.mjs';
+import { verifySlack, handleSlack, handleAdminDelete } from '../src/slack.mjs';
 
 const secret = 's3cret';
 const signed = (body, ts = Math.floor(Date.now() / 1000), extra = {}) => new Request('https://x/slack/events', { method: 'POST', body,
@@ -128,4 +128,16 @@ test('the bot stays out of untagged messages not meant for it, but always answer
   await run({ type: 'app_mention', channel: 'C1', user: 'U1', text: '<@BOT> spend today?', ts: 'T2' });
   assert.equal(posts.length, 1);
   assert.ok(!asked[1].input.some(m => m.role === 'system' && /NO_REPLY/.test(m.content)));
+});
+
+test('admin delete needs the token and only calls chat.delete', async () => {
+  const calls = [];
+  const fakeFetch = async (url, init) => { calls.push([url, Object.fromEntries(new URLSearchParams(String(init.body)))]); return { json: async () => ({ ok: true }) }; };
+  const env = { ADMIN_TOKEN: 'secret-token', SLACK_BOT_TOKEN: 't', SLACK_CHANNEL_ID: 'C1' };
+  const req = (auth, body) => new Request('https://x/admin/delete', { method: 'POST', headers: { authorization: auth }, body: JSON.stringify(body) });
+  assert.equal((await handleAdminDelete(req('Bearer wrong-token!', { ts: '1.2' }), env, fakeFetch)).status, 401);
+  assert.equal((await handleAdminDelete(req('Bearer secret-token', { ts: '1.2' }), {}, fakeFetch)).status, 401);
+  assert.equal((await handleAdminDelete(req('Bearer secret-token', { ts: 'x' }), env, fakeFetch)).status, 400);
+  assert.equal((await handleAdminDelete(req('Bearer secret-token', { ts: '1796301092.885919' }), env, fakeFetch)).status, 200);
+  assert.deepEqual(calls, [['https://slack.com/api/chat.delete', { channel: 'C1', ts: '1796301092.885919' }]]);
 });
